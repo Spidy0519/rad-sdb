@@ -3,6 +3,12 @@
 All notable changes to `rad-sdb` are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.1.1] - 2026-12-27
+
+### Fixed
+- Bundled `pymysql` and `psycopg[binary]` into base dependencies so plain `pip install rad-sdb` / `uv tool install rad-sdb` connects to SQLite, MySQL, and PostgreSQL out of the box (kept `mysql` and `postgres` as compatibility extras).
+- Caught `ModuleNotFoundError` during source creation to show the exact `pip install "rad-sdb[<provider>]"` command instead of a misleading `CREATE TABLE/INDEX permission` error.
+
 ## [0.1.0] - 2026-12-27
 
 ### Added

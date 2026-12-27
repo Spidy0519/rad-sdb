@@ -395,7 +395,7 @@ def create_app(
 
     app = FastAPI(
         title="RAD-SDB (Universal Database Intelligence Platform)",
-        version="0.1.0",
+        version="0.1.1",
         description="Deterministic schema discovery, immutable metadata catalog, Reference Model semantics, API, SDK, MCP, and dashboard.",
         lifespan=_lifespan,
     )
@@ -578,6 +578,12 @@ def create_app(
                 # Bootstrap _udb_* schema (or re-attach to existing row if already present)
                 store = c.in_db_manager.get_store(source)
                 canonical = store.sources.get(ws_id, store.source_id) or source
+            except ModuleNotFoundError as exc:
+                extra = source.provider.value
+                raise ValidationError(
+                    f"Database driver '{exc.name}' is not installed for '{extra}'. "
+                    f'Install it with: pip install "rad-sdb[{extra}]" (or uv tool install --force "rad-sdb[{extra}]").'
+                ) from exc
             except Exception as exc:
                 raise ValidationError(
                     f"Cannot initialize in-database metadata tables (_udb_*) in '{source.database_name}'. "

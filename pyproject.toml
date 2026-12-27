@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "rad-sdb"
-version = "0.1.0"
+version = "0.1.1"
 description = "RAD-SDB (Universal Database Intelligence Platform) — deterministic schema discovery, immutable metadata catalog, Reference Model semantics, API, SDK, CLI, MCP server, and dashboard."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -27,17 +27,19 @@ dependencies = [
     "rich>=13.7",
     "django>=5.1,<5.2",
     "sqlglot>=25.0",
+    "pymysql>=1.1",
+    "psycopg[binary]>=3.2",
 ]
 
 [project.optional-dependencies]
-mysql = ["pymysql>=1.1"]
-postgres = ["psycopg[binary]>=3.2"]
 mssql = ["pyodbc>=5.1"]
 snowflake = ["snowflake-connector-python>=3.12"]
 databricks = ["databricks-sql-connector>=3.4"]
 keyring = ["keyring>=25.0"]
 mcp = ["mcp>=1.9,<2"]
 # Compatibility aliases (already included in base dependencies so plain `pip install rad-sdb` works)
+mysql = []
+postgres = []
 api = []
 cli = []
 sdk = []
@@ -51,7 +53,7 @@ dev = [
     "types-pyyaml>=6.0",
 ]
 all = [
-    "rad-sdb[mysql,postgres,mssql,snowflake,databricks,keyring,mcp]",
+    "rad-sdb[mssql,snowflake,databricks,keyring,mcp]",
 ]
 
 [project.scripts]
