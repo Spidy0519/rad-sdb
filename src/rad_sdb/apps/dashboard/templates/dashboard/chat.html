@@ -1591,6 +1591,40 @@ html:not([data-theme="light"]) .cui-shell {
     </div>`;
   }
 
+  function extractSchemaTableRows(text, activeSnap) {
+    const found = [];
+    const seen = new Set();
+    const re = /`([A-Za-z_][A-Za-z0-9_.]*)`/g;
+    let m;
+    while ((m = re.exec(String(text || ""))) !== null) {
+      const name = m[1];
+      const low = name.toLowerCase();
+      if (activeSnap && low === activeSnap.toLowerCase()) continue;
+      if (["mysql", "postgres", "postgresql", "sqlite", "mssql", "snowflake", "databricks", "select", "from", "where"].includes(low)) continue;
+      if (!seen.has(low)) {
+        seen.add(low);
+        found.push(name);
+      }
+    }
+    return found;
+  }
+
+  function buildSchemaTableHtml(names, activeSnap) {
+    if (!names.length) {
+      return '<div class="muted" style="padding:14px;">No tabular rows for this message.</div>';
+    }
+    const rowsHtml = names.map((nm, i) => {
+      const href = activeSnap
+        ? `/snapshots/${encodeURIComponent(activeSnap)}/catalog/?table=${encodeURIComponent(nm.split(".").pop())}`
+        : "";
+      const cell = href
+        ? `<a class="chat-chip-link" href="${href}" title="Open ${esc(nm)} in DB Explorer">${esc(nm)} ↗</a>`
+        : `<span class="mono">${esc(nm)}</span>`;
+      return `<tr><td class="mono muted" style="width:48px;">${i + 1}</td><td>${cell}</td></tr>`;
+    }).join("");
+    return `<div class="table-wrap"><table><thead><tr><th>#</th><th>Object / Table</th></tr></thead><tbody>${rowsHtml}</tbody></table></div>`;
+  }
+
   function buildTableHtml(cols, rows) {
     if (!rows.length) {
       return '<div class="muted" style="padding:14px;">Live rows are not persisted in chat history — ask again to inspect fresh rows.</div>';
@@ -1811,6 +1845,13 @@ html:not([data-theme="light"]) .cui-shell {
       const activeSnap = data.pinned_snapshot_id || data.snapshot_id || snapSel?.value || "";
       const steps = data.reasoning_steps || [];
       const intentLbl = data.intent === "schema_info" ? "Schema Answer" : (data.intent === "general" ? "Direct Answer" : "Assistant");
+      const metaNames = extractSchemaTableRows(data.response_summary, activeSnap);
+      const hasMetaRows = (data.structured_output?.summary_rows || []).length > 0;
+      const metaTblCount = hasMetaRows ? data.structured_output.summary_rows.length : metaNames.length;
+      const metaTblHtml = hasMetaRows
+        ? buildTableHtml(data.structured_output.summary_columns || [], data.structured_output.summary_rows || [])
+        : buildSchemaTableHtml(metaNames, activeSnap);
+      const showMetaTbl = data.intent === "schema_info" || metaTblCount > 0;
       const metaStruct = esc(JSON.stringify({
         intent: data.intent || "schema_info",
         normalized_question: data.normalized_question || userQuestion,
@@ -1834,10 +1875,12 @@ html:not([data-theme="light"]) .cui-shell {
             ${buildQuestionRow(data.normalized_question || userQuestion)}
             <div class="cui-tabs">
               <button type="button" class="tab-btn active" data-t="resp">${ICON_TAB_RESP}<span>Response</span></button>
+              ${showMetaTbl ? `<button type="button" class="tab-btn" data-t="tbl">${ICON_TAB_TBL}<span>Table (${metaTblCount})</span></button>` : ""}
               <button type="button" class="tab-btn" data-t="struct">${ICON_TAB_STRUCT}<span>Structure</span></button>
               <button type="button" class="tab-btn" data-t="trace">${ICON_TAB_TRACE}<span>Trace</span></button>
             </div>
             <div class="tab-panel active" data-p="resp">${renderRichText(data.response_summary, activeSnap)}</div>
+            ${showMetaTbl ? `<div class="tab-panel" data-p="tbl">${metaTblHtml}</div>` : ""}
             <div class="tab-panel" data-p="struct"><div class="code-panel"><div class="code-panel-head"><span>Structured Metadata Output</span></div><pre>${metaStruct}</pre></div></div>
             <div class="tab-panel" data-p="trace">
               <div class="trace-meta-grid">
@@ -1853,8 +1896,12 @@ html:not([data-theme="light"]) .cui-shell {
     } else {
       updateTelemetry(data);
       const activeSnap = data.pinned_snapshot_id || data.snapshot_id || snapSel?.value || "";
-      const cols = data.columns || [];
-      const rows = data.rows || [];
+      const liveCols = data.columns || [];
+      const liveRows = data.rows || [];
+      const sumCols = data.structured_output?.summary_columns || [];
+      const sumRows = data.structured_output?.summary_rows || [];
+      const cols = liveCols.length ? liveCols : sumCols;
+      const rows = liveRows.length ? liveRows : sumRows;
       const steps = data.reasoning_steps || [];
       const checks = (data.validation?.ast_checks || []).map((c) => `<span class="badge badge-approved">${esc(c)}</span>`).join(" ");
       const tableLinksHtml = buildTableLinksHtml(data, activeSnap);
