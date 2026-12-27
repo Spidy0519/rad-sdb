@@ -667,8 +667,8 @@ def plan_question(
             duration_ms=round((time.perf_counter() - t0) * 1000, 1),
         )
 
-    # Fast zero-token responses apply ONLY to non-Ollama providers;
-    # Ollama processes EVERY question dynamically from live schema metadata.
+    # Fast zero-token greeting reply only; ALL data/table/schema questions go through
+    # the active provider's real SQL -> execute -> Table/Structure/Chart/Trace pipeline.
     if not ai_manager.is_ollama_optimized():
         quick = _quick_conversational_reply(question, snapshot, database_name, dialect)
         if quick is not None:
@@ -680,55 +680,6 @@ def plan_question(
                 intent=intent,
                 direct_reply=reply_text,
                 response_summary=reply_text,
-                summary_source="code",
-                reasoning_steps=tuple(steps),
-                provider_used=cfg.provider,
-                model_used=cfg.model,
-                pinned_snapshot_id=snapshot.id,
-                pinned_model_version_id=context.reference_model_version_id,
-                active_database=database_name,
-                active_dialect=dialect,
-                session_id=session_id,
-                memory_turns_used=memory_turns_used,
-                tables_in_snapshot=context.total_tables_in_snapshot or len(snapshot.objects),
-                duration_ms=round((time.perf_counter() - t0) * 1000, 1),
-            )
-
-        schema_quick = _quick_schema_reply(question, snapshot, database_name, dialect)
-        if schema_quick is not None:
-            reply_text, intent = schema_quick
-            meta_rows = tuple(
-                {
-                    "table_name": obj.name,
-                    "object_type": obj.object_type.value,
-                    "column_count": len(obj.columns),
-                }
-                for obj in sorted(snapshot.objects, key=lambda o: (o.object_type.value, o.name))
-            )[:200]
-            meta_cols: tuple[str, ...] = ("table_name", "object_type", "column_count") if meta_rows else ()
-            meta_struct: dict[str, Any] = (
-                {
-                    "kind": "table",
-                    "row_count": len(meta_rows),
-                    "column_count": 3,
-                    "summary_columns": list(meta_cols),
-                    "summary_rows": list(meta_rows[:10]),
-                    "show_summary_table": len(meta_rows) <= 10,
-                }
-                if meta_rows
-                else {"kind": "empty", "row_count": 0}
-            )
-            steps.append("Intent detected: schema metadata summary (exact count from pinned snapshot, 0 AI tokens used).")
-            return AgentAnswer(
-                question=question,
-                normalized_question=_normalize_question_local(question),
-                intent=intent,
-                direct_reply=reply_text,
-                columns=meta_cols,
-                rows=meta_rows,
-                row_count=len(meta_rows),
-                response_summary=reply_text,
-                structured_output=meta_struct,
                 summary_source="code",
                 reasoning_steps=tuple(steps),
                 provider_used=cfg.provider,
