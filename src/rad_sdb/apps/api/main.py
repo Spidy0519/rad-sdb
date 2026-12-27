@@ -1625,6 +1625,7 @@ def create_app(
                     sql="",
                     referenced_tables=(),
                     response_summary=plan.direct_reply,
+                    structured_output=plan.structured_output,
                     summary_source=plan.summary_source,
                     provider_used=plan.provider_used,
                     model_used=plan.model_used,

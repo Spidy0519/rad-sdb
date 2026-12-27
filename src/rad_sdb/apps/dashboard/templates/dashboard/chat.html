@@ -1846,10 +1846,16 @@ html:not([data-theme="light"]) .cui-shell {
       const steps = data.reasoning_steps || [];
       const intentLbl = data.intent === "schema_info" ? "Schema Answer" : (data.intent === "general" ? "Direct Answer" : "Assistant");
       const metaNames = extractSchemaTableRows(data.response_summary, activeSnap);
-      const hasMetaRows = (data.structured_output?.summary_rows || []).length > 0;
-      const metaTblCount = hasMetaRows ? data.structured_output.summary_rows.length : metaNames.length;
+      const liveMetaCols = data.columns || [];
+      const liveMetaRows = data.rows || [];
+      const sumMetaCols = data.structured_output?.summary_columns || [];
+      const sumMetaRows = data.structured_output?.summary_rows || [];
+      const useCols = liveMetaRows.length ? liveMetaCols : sumMetaCols;
+      const useRows = liveMetaRows.length ? liveMetaRows : sumMetaRows;
+      const hasMetaRows = useRows.length > 0;
+      const metaTblCount = hasMetaRows ? useRows.length : metaNames.length;
       const metaTblHtml = hasMetaRows
-        ? buildTableHtml(data.structured_output.summary_columns || [], data.structured_output.summary_rows || [])
+        ? buildTableHtml(useCols, useRows)
         : buildSchemaTableHtml(metaNames, activeSnap);
       const showMetaTbl = data.intent === "schema_info" || metaTblCount > 0;
       const metaStruct = esc(JSON.stringify({
