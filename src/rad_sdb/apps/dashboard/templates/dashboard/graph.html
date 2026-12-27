@@ -1,0 +1,787 @@
+{% extends "dashboard/base.html" %}
+{% block content %}
+<div class="page-header">
+  <div class="page-title-row">
+    <span class="page-title-icon">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="12" cy="18" r="2.5"/><path d="M8.5 6h7M7.2 8.2l3.6 7.6M16.8 8.2l-3.6 7.6"/></svg>
+    </span>
+    <div>
+      <h1 class="page-title">
+        {% if source %}{{ source.name|upper }} {% endif %}FK Relationship Graph
+        {% if source %}<span class="badge badge-info">{{ source.provider|upper }}</span>{% endif %}
+        <span class="badge">{{ graph.nodes|length }} tables</span>
+        <span class="badge badge-active">{{ graph.edges|length }} FK edges</span>
+      </h1>
+      <p class="page-subtitle mono">
+        {% if source %}{{ source.database_name }} · {% endif %}snapshot {{ snapshot_id }}
+      </p>
+    </div>
+  </div>
+  <div class="header-actions">
+    {% if nav_sources %}
+    <div class="db-switcher" title="Switch active database">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/><path d="M3 12c0 1.66 4 3 9 3s9-1.34 9-3"/></svg>
+      <span class="db-switcher-lbl">DB</span>
+      <select aria-label="Switch database" onchange="if(this.value) window.location.href=this.value;">
+        {% for s in nav_sources %}
+        <option value="{% if s.active_snapshot_id %}/snapshots/{{ s.active_snapshot_id }}/graph/{% else %}/sources/{{ s.id }}/{% endif %}"
+          {% if source and s.id == source.id %}selected{% endif %}>
+          {{ s.name|upper }} ({{ s.provider }}){% if not s.active_snapshot_id %} — unscanned{% endif %}
+        </option>
+        {% endfor %}
+      </select>
+    </div>
+    {% endif %}
+    {% if source %}
+    <a class="btn" href="/sources/{{ source.id }}/"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 6h16M4 12h16M4 18h10"/></svg> Overview</a>
+    {% endif %}
+    <a class="btn" href="/snapshots/{{ snapshot_id }}/catalog/"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18M9 21V9"/></svg> DB Explorer</a>
+  </div>
+</div>
+
+<!-- Interactive Flow / Graph Controls -->
+<div class="fk-toolbar">
+  <div class="fk-toolbar-group">
+    <div class="tabs" role="group" aria-label="Graph layout">
+      <button type="button" class="tab-btn active" data-fk-layout="flow">Flow (L &rarr; R)</button>
+      <button type="button" class="tab-btn" data-fk-layout="hub">Hubs</button>
+      <button type="button" class="tab-btn" data-fk-layout="grid">Grid</button>
+    </div>
+    <div class="tabs" role="group" aria-label="Table filter">
+      <button type="button" class="tab-btn active" data-fk-scope="connected">Connected Only</button>
+      <button type="button" class="tab-btn" data-fk-scope="all">All Tables</button>
+    </div>
+    <label class="chat-toggle-row" style="gap:6px;font-size:11.5px;">
+      <input type="checkbox" id="fk-show-labels" checked>
+      <span>Edge labels</span>
+    </label>
+  </div>
+  <div class="fk-toolbar-group">
+    <select id="fk-focus-select" class="fk-focus-select" aria-label="Focus table">
+      <option value="">Focus table: All visible</option>
+    </select>
+    <button type="button" class="btn btn-sm" id="fk-clear-focus">Reset</button>
+  </div>
+</div>
+
+<!-- Canvas + Inspector Split -->
+<div class="fk-stage">
+  <div class="fk-canvas-wrap" id="fk-canvas-wrap">
+    <svg id="graph-canvas" xmlns="http://www.w3.org/2000/svg">
+      <defs>
+        <marker id="fk-arrow-default" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+          <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--code-cyan)"></path>
+        </marker>
+        <marker id="fk-arrow-out" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+          <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--accent)"></path>
+        </marker>
+        <marker id="fk-arrow-in" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+          <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--success)"></path>
+        </marker>
+      </defs>
+      <g id="fk-viewport">
+        <g id="fk-edges-layer"></g>
+        <g id="fk-labels-layer"></g>
+        <g id="fk-nodes-layer"></g>
+      </g>
+    </svg>
+
+    <div class="fk-edge-tip" id="fk-edge-tip"></div>
+
+    <div class="fk-hud">
+      <span class="fk-legend-item"><span class="fk-legend-swatch" style="background:var(--accent);"></span> Table</span>
+      <span class="fk-legend-item"><span class="fk-legend-swatch" style="background:var(--warning);"></span> View</span>
+      <span class="fk-legend-item"><span class="fk-legend-line" style="background:var(--code-cyan);"></span> FK Edge</span>
+      <span class="fk-legend-item"><span class="fk-legend-line" style="background:var(--accent);"></span> Outgoing</span>
+      <span class="fk-legend-item"><span class="fk-legend-line" style="background:var(--success);"></span> Incoming</span>
+      <span id="fk-hud-count" class="mono muted"></span>
+    </div>
+
+    <div class="fk-zoom-bar">
+      <button type="button" class="btn btn-sm" id="fk-zoom-out" title="Zoom out">&minus;</button>
+      <span class="fk-zoom-pct" id="fk-zoom-pct">100%</span>
+      <button type="button" class="btn btn-sm" id="fk-zoom-in" title="Zoom in">+</button>
+      <button type="button" class="btn btn-sm" id="fk-zoom-fit" title="Fit graph to view">Fit</button>
+    </div>
+  </div>
+
+  <aside class="fk-inspector" id="fk-inspector">
+    <div class="fk-inspector-head">
+      <span id="fk-insp-title">Relationship Inspector</span>
+      <span class="badge" id="fk-insp-badge">Select node</span>
+    </div>
+    <div class="fk-inspector-body" id="fk-insp-body">
+      <div class="empty-state" style="padding:20px 8px;">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="12" cy="18" r="2.5"/><path d="M8.5 6h7M7.2 8.2l3.6 7.6M16.8 8.2l-3.6 7.6"/></svg>
+        <div class="empty-state-title">Explore any table or link</div>
+        <div class="empty-state-sub">Click a table node to inspect its incoming &amp; outgoing foreign keys, or click any arrow to view the exact JOIN condition. Drag to pan, scroll to zoom.</div>
+      </div>
+    </div>
+  </aside>
+</div>
+
+<!-- Searchable Relationships Directory -->
+<section class="card">
+  <div class="section-title">
+    <span class="section-title-left">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
+      Declared Foreign-Key Relationships <span class="badge">{{ graph.edges|length }}</span>
+    </span>
+    <input type="search" id="fk-table-search" placeholder="Filter by table or column…" style="width:240px;margin:0;height:28px;">
+  </div>
+  <div class="table-wrap" style="max-height:360px;overflow-y:auto;">
+    <table id="fk-rel-table">
+      <thead><tr><th>Child Table (FK)</th><th>References (Parent)</th><th>Join Condition</th><th>Action</th></tr></thead>
+      <tbody>
+        {% for e in graph.edges %}
+        <tr data-rel-row="{{ e.from_node|lower }} {{ e.to_node|lower }} {{ e.from_columns|join:','|lower }} {{ e.to_columns|join:','|lower }}">
+          <td class="mono"><a href="/snapshots/{{ snapshot_id }}/catalog/?table={{ e.from_table|urlencode }}">{{ e.from_node }}</a></td>
+          <td class="mono"><a href="/snapshots/{{ snapshot_id }}/catalog/?table={{ e.to_table|urlencode }}">{{ e.to_node }}</a></td>
+          <td class="mono cyan">{{ e.from_columns|join:", " }} &rarr; {{ e.to_columns|join:", " }}</td>
+          <td><button type="button" class="btn btn-sm" data-fk-focus-node="{{ e.from_node }}">Focus</button></td>
+        </tr>
+        {% empty %}
+        <tr><td colspan="4" class="muted">No declared foreign keys were discovered in this snapshot. Switch to <strong>All Tables</strong> above to inspect all cataloged objects.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+
+{{ graph_data|json_script:"fk-graph-data" }}
+<script>
+(function () {
+  const SNAP_ID = "{{ snapshot_id|escapejs }}";
+  const rawData = JSON.parse(document.getElementById("fk-graph-data").textContent || "{}");
+  const allNodes = rawData.nodes || [];
+  const allEdges = rawData.edges || [];
+  const nodeById = {};
+  allNodes.forEach((n) => { nodeById[n.id] = n; });
+
+  const svg = document.getElementById("graph-canvas");
+  const wrap = document.getElementById("fk-canvas-wrap");
+  const viewport = document.getElementById("fk-viewport");
+  const edgesLayer = document.getElementById("fk-edges-layer");
+  const labelsLayer = document.getElementById("fk-labels-layer");
+  const nodesLayer = document.getElementById("fk-nodes-layer");
+  const edgeTip = document.getElementById("fk-edge-tip");
+  const hudCount = document.getElementById("fk-hud-count");
+  const zoomPct = document.getElementById("fk-zoom-pct");
+  const focusSelect = document.getElementById("fk-focus-select");
+  const showLabelsChk = document.getElementById("fk-show-labels");
+  const inspTitle = document.getElementById("fk-insp-title");
+  const inspBadge = document.getElementById("fk-insp-badge");
+  const inspBody = document.getElementById("fk-insp-body");
+  const ns = "http://www.w3.org/2000/svg";
+
+  function el(tag, attrs) {
+    const node = document.createElementNS(ns, tag);
+    if (attrs) Object.keys(attrs).forEach((k) => node.setAttribute(k, String(attrs[k])));
+    return node;
+  }
+  function esc(s) {
+    return String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  }
+  function shortTable(id) {
+    const parts = String(id || "").split(".");
+    return parts[parts.length - 1];
+  }
+
+  // Degree & adjacency maps
+  const inEdges = {}, outEdges = {}, degree = {};
+  allNodes.forEach((n) => { inEdges[n.id] = []; outEdges[n.id] = []; degree[n.id] = 0; });
+  allEdges.forEach((e) => {
+    if (!outEdges[e.from_node]) outEdges[e.from_node] = [];
+    if (!inEdges[e.to_node]) inEdges[e.to_node] = [];
+    outEdges[e.from_node].push(e);
+    inEdges[e.to_node].push(e);
+    degree[e.from_node] = (degree[e.from_node] || 0) + 1;
+    degree[e.to_node] = (degree[e.to_node] || 0) + 1;
+  });
+
+  // Populate focus selector (connected tables first, then alphabetical)
+  const sortedForMenu = allNodes.slice().sort((a, b) => {
+    const dd = (degree[b.id] || 0) - (degree[a.id] || 0);
+    return dd !== 0 ? dd : a.name.localeCompare(b.name);
+  });
+  sortedForMenu.forEach((n) => {
+    const opt = document.createElement("option");
+    opt.value = n.id;
+    const d = degree[n.id] || 0;
+    opt.textContent = `${n.name} (${d} FK${d === 1 ? "" : "s"})`;
+    focusSelect.appendChild(opt);
+  });
+
+  // State
+  let layout = "flow"; // flow | hub | grid
+  let scope = allEdges.length > 0 ? "connected" : "all";
+  let focusId = "";
+  let selectedEdgeIdx = -1;
+  let cam = { x: 0, y: 0, s: 1 };
+  let bounds = { minX: 0, minY: 0, maxX: 900, maxY: 500 };
+
+  // Sync initial scope button if DB has 0 FKs
+  document.querySelectorAll("[data-fk-scope]").forEach((b) => {
+    b.classList.toggle("active", b.getAttribute("data-fk-scope") === scope);
+  });
+
+  const NODE_W = 196;
+  const NODE_H = 54;
+
+  function visibleSubgraph() {
+    let nodes;
+    if (focusId && nodeById[focusId]) {
+      const keep = new Set([focusId]);
+      (outEdges[focusId] || []).forEach((e) => keep.add(e.to_node));
+      (inEdges[focusId] || []).forEach((e) => keep.add(e.from_node));
+      nodes = allNodes.filter((n) => keep.has(n.id));
+    } else if (scope === "connected" && allEdges.length > 0) {
+      nodes = allNodes.filter((n) => (degree[n.id] || 0) > 0);
+    } else {
+      nodes = allNodes.slice();
+    }
+    const idSet = new Set(nodes.map((n) => n.id));
+    const edges = allEdges.filter((e) => idSet.has(e.from_node) && idSet.has(e.to_node));
+    return { nodes, edges };
+  }
+
+  function computeFlowLayout(nodes, edges) {
+    // Topological layering: parent (referenced) tables left -> child tables right
+    const ids = new Set(nodes.map((n) => n.id));
+    const childrenOf = {};
+    const parentCount = {};
+    nodes.forEach((n) => { childrenOf[n.id] = []; parentCount[n.id] = 0; });
+    edges.forEach((e) => {
+      if (e.from_node === e.to_node) return;
+      if (ids.has(e.to_node) && ids.has(e.from_node)) {
+        childrenOf[e.to_node].push(e.from_node);
+        parentCount[e.from_node] += 1;
+      }
+    });
+    const level = {};
+    const queue = [];
+    nodes.forEach((n) => { if (parentCount[n.id] === 0) { level[n.id] = 0; queue.push(n.id); } });
+    // Cycle-safe BFS (longest path up to depth cap 7)
+    const maxDepth = 7;
+    let guard = 0;
+    while (queue.length && guard < nodes.length * 10) {
+      guard++;
+      const cur = queue.shift();
+      const nextLv = Math.min(maxDepth, (level[cur] || 0) + 1);
+      (childrenOf[cur] || []).forEach((ch) => {
+        if (level[ch] === undefined || (level[ch] < nextLv && nextLv <= maxDepth)) {
+          level[ch] = nextLv;
+          queue.push(ch);
+        }
+      });
+    }
+    // Any nodes inside pure cycles get placed by degree
+    nodes.forEach((n) => {
+      if (level[n.id] === undefined) level[n.id] = (inEdges[n.id].length >= outEdges[n.id].length) ? 0 : 1;
+    });
+    const layers = {};
+    nodes.forEach((n) => {
+      const lv = level[n.id];
+      if (!layers[lv]) layers[lv] = [];
+      layers[lv].push(n);
+    });
+    const layerKeys = Object.keys(layers).map(Number).sort((a, b) => a - b);
+    const pos = {};
+    const colGap = 290;
+    const rowGap = 86;
+    const maxPerCol = 14;
+    let curX = 60;
+    layerKeys.forEach((lv) => {
+      const list = layers[lv].sort((a, b) => (degree[b.id] - degree[a.id]) || a.name.localeCompare(b.name));
+      // Wrap very tall columns into sub-columns so diagram stays wide & legible
+      const subCols = Math.ceil(list.length / maxPerCol);
+      for (let sc = 0; sc < subCols; sc++) {
+        const chunk = list.slice(sc * maxPerCol, (sc + 1) * maxPerCol);
+        const totalH = chunk.length * rowGap;
+        chunk.forEach((n, idx) => {
+          pos[n.id] = { x: curX, y: -totalH / 2 + idx * rowGap + 40 };
+        });
+        curX += colGap;
+      }
+      curX += 40;
+    });
+    return pos;
+  }
+
+  function computeHubLayout(nodes, edges) {
+    const pos = {};
+    const sorted = nodes.slice().sort((a, b) => (degree[b.id] - degree[a.id]) || a.name.localeCompare(b.name));
+    if (!sorted.length) return pos;
+    const placed = new Set();
+    const adj = {};
+    nodes.forEach((n) => { adj[n.id] = new Set(); });
+    edges.forEach((e) => {
+      if (e.from_node !== e.to_node && adj[e.from_node] && adj[e.to_node]) {
+        adj[e.from_node].add(e.to_node);
+        adj[e.to_node].add(e.from_node);
+      }
+    });
+    // Pack connected clusters into tidy non-overlapping circular hubs
+    let ox = 0, oy = 0, rowMaxH = 0, colIdx = 0;
+    const clusterGap = 150;
+    sorted.forEach((seed) => {
+      if (placed.has(seed.id)) return;
+      const cluster = [];
+      const q = [seed.id];
+      placed.add(seed.id);
+      while (q.length && cluster.length < 28) {
+        const u = q.shift();
+        cluster.push(nodeById[u]);
+        (adj[u] || []).forEach((v) => {
+          if (!placed.has(v)) { placed.add(v); q.push(v); }
+        });
+      }
+      const center = cluster[0];
+      const sats = cluster.slice(1);
+      const radius = sats.length ? Math.max(210, sats.length * 26) : 0;
+      const cW = radius * 2 + NODE_W + 60;
+      const cH = radius * 2 + NODE_H + 60;
+      const cx = ox + cW / 2;
+      const cy = oy + cH / 2;
+      pos[center.id] = { x: cx - NODE_W / 2, y: cy - NODE_H / 2 };
+      sats.forEach((n, i) => {
+        const ang = (2 * Math.PI * i) / sats.length - Math.PI / 2;
+        pos[n.id] = { x: cx + radius * Math.cos(ang) - NODE_W / 2, y: cy + radius * Math.sin(ang) - NODE_H / 2 };
+      });
+      ox += cW + clusterGap;
+      rowMaxH = Math.max(rowMaxH, cH);
+      colIdx++;
+      if (colIdx >= 2 && ox > 1400) { ox = 0; oy += rowMaxH + clusterGap; rowMaxH = 0; colIdx = 0; }
+    });
+    return pos;
+  }
+
+  function computeGridLayout(nodes) {
+    const pos = {};
+    const sorted = nodes.slice().sort((a, b) => (degree[b.id] - degree[a.id]) || a.name.localeCompare(b.name));
+    const cols = Math.max(2, Math.min(6, Math.ceil(Math.sqrt(sorted.length * 1.4))));
+    sorted.forEach((n, i) => {
+      const r = Math.floor(i / cols);
+      const c = i % cols;
+      pos[n.id] = { x: 40 + c * (NODE_W + 90), y: 40 + r * (NODE_H + 64) };
+    });
+    return pos;
+  }
+
+  function applyTransform() {
+    viewport.setAttribute("transform", `translate(${cam.x.toFixed(1)}, ${cam.y.toFixed(1)}) scale(${cam.s.toFixed(3)})`);
+    zoomPct.textContent = Math.round(cam.s * 100) + "%";
+  }
+
+  function fitToView() {
+    const rect = wrap.getBoundingClientRect();
+    const w = Math.max(rect.width, 320);
+    const h = Math.max(rect.height, 300);
+    const bw = Math.max(bounds.maxX - bounds.minX, 200);
+    const bh = Math.max(bounds.maxY - bounds.minY, 150);
+    const pad = 48;
+    const scale = Math.min(1.15, Math.max(0.18, Math.min((w - pad * 2) / bw, (h - pad * 2) / bh)));
+    cam.s = scale;
+    cam.x = (w - bw * scale) / 2 - bounds.minX * scale;
+    cam.y = (h - bh * scale) / 2 - bounds.minY * scale;
+    applyTransform();
+  }
+
+  function renderNodeInspector(nodeId) {
+    const n = nodeById[nodeId];
+    if (!n) return;
+    const outs = outEdges[nodeId] || [];
+    const ins = inEdges[nodeId] || [];
+    inspTitle.textContent = n.name;
+    inspBadge.textContent = `${n.object_type} · ${n.column_count} cols`;
+
+    const outHtml = outs.length
+      ? outs.map((e) => `
+          <div class="fk-rel-item" data-jump-node="${esc(e.to_node)}">
+            <div class="mono" style="color:var(--accent);font-weight:600;">&rarr; ${esc(shortTable(e.to_node))}</div>
+            <div class="mono muted" style="margin-top:2px;">${esc((e.from_columns || []).join(", "))} = ${esc((e.to_columns || []).join(", "))}</div>
+          </div>`).join("")
+      : `<div class="muted" style="font-size:11.5px;">No outgoing foreign keys.</div>`;
+
+    const inHtml = ins.length
+      ? ins.map((e) => `
+          <div class="fk-rel-item" data-jump-node="${esc(e.from_node)}">
+            <div class="mono" style="color:var(--success);font-weight:600;">&larr; ${esc(shortTable(e.from_node))}</div>
+            <div class="mono muted" style="margin-top:2px;">${esc((e.from_columns || []).join(", "))} = ${esc((e.to_columns || []).join(", "))}</div>
+          </div>`).join("")
+      : `<div class="muted" style="font-size:11.5px;">No tables reference this object.</div>`;
+
+    inspBody.innerHTML = `
+      <div style="display:flex;gap:6px;flex-wrap:wrap;">
+        <a class="btn btn-sm btn-primary" href="/snapshots/${encodeURIComponent(SNAP_ID)}/catalog/?table=${encodeURIComponent(n.name)}">Open in Explorer</a>
+        <button type="button" class="btn btn-sm" id="fk-insp-focus">${focusId === nodeId ? "Show All" : "Focus Neighbors"}</button>
+      </div>
+      <div>
+        <div class="trace-lbl" style="margin-bottom:6px;">Outgoing FKs (${outs.length})</div>
+        <div class="fk-rel-list">${outHtml}</div>
+      </div>
+      <div>
+        <div class="trace-lbl" style="margin-bottom:6px;">Referenced By (${ins.length})</div>
+        <div class="fk-rel-list">${inHtml}</div>
+      </div>
+    `;
+    const fBtn = document.getElementById("fk-insp-focus");
+    if (fBtn) {
+      fBtn.addEventListener("click", () => {
+        focusId = focusId === nodeId ? "" : nodeId;
+        focusSelect.value = focusId;
+        selectedEdgeIdx = -1;
+        renderGraph(true);
+      });
+    }
+    inspBody.querySelectorAll("[data-jump-node]").forEach((card) => {
+      card.addEventListener("click", () => {
+        const tgt = card.getAttribute("data-jump-node");
+        focusId = tgt;
+        focusSelect.value = tgt;
+        selectedEdgeIdx = -1;
+        renderGraph(true);
+        renderNodeInspector(tgt);
+      });
+    });
+  }
+
+  function renderEdgeInspector(e) {
+    const fTbl = shortTable(e.from_node);
+    const tTbl = shortTable(e.to_node);
+    const conds = (e.from_columns || []).map((c, i) => `${fTbl}.${c} = ${tTbl}.${(e.to_columns || [])[i] || c}`).join(" AND ");
+    const joinSql = `SELECT *\nFROM ${fTbl}\nJOIN ${tTbl} ON ${conds}`;
+    inspTitle.textContent = "Foreign-Key Link";
+    inspBadge.textContent = "JOIN";
+    inspBody.innerHTML = `
+      <div class="fk-rel-item" data-jump-node="${esc(e.from_node)}">
+        <div class="trace-lbl">Child Table (has FK)</div>
+        <div class="mono" style="margin-top:2px;color:var(--accent);font-weight:600;">${esc(e.from_node)}</div>
+      </div>
+      <div class="fk-rel-item" data-jump-node="${esc(e.to_node)}">
+        <div class="trace-lbl">Parent Table (referenced)</div>
+        <div class="mono" style="margin-top:2px;color:var(--success);font-weight:600;">${esc(e.to_node)}</div>
+      </div>
+      <div class="code-panel">
+        <div class="code-panel-head"><span>Join SQL</span><button type="button" class="btn btn-sm" id="fk-copy-join">Copy</button></div>
+        <pre style="font-size:11px;padding:9px 10px;">${esc(joinSql)}</pre>
+      </div>
+    `;
+    const copyBtn = document.getElementById("fk-copy-join");
+    if (copyBtn) copyBtn.addEventListener("click", () => {
+      if (navigator.clipboard) navigator.clipboard.writeText(joinSql);
+      copyBtn.textContent = "Copied";
+      setTimeout(() => { copyBtn.textContent = "Copy"; }, 1200);
+    });
+    inspBody.querySelectorAll("[data-jump-node]").forEach((card) => {
+      card.addEventListener("click", () => {
+        const tgt = card.getAttribute("data-jump-node");
+        focusId = tgt; focusSelect.value = tgt; selectedEdgeIdx = -1;
+        renderGraph(true); renderNodeInspector(tgt);
+      });
+    });
+  }
+
+  function edgePath(a, b, idx, total) {
+    // Self-loop above table
+    if (a === b) {
+      const sx = a.x + NODE_W - 26;
+      const sy = a.y;
+      return {
+        d: `M ${sx} ${sy} C ${sx + 24} ${sy - 48}, ${sx - 56} ${sy - 48}, ${sx - 34} ${sy}`,
+        lx: sx - 5,
+        ly: sy - 38,
+      };
+    }
+    const spread = total > 1 ? (idx - (total - 1) / 2) * 18 : 0;
+    const aCx = a.x + NODE_W / 2, bCx = b.x + NODE_W / 2;
+    const aCy = a.y + NODE_H / 2, bCy = b.y + NODE_H / 2;
+    let x1, y1, x2, y2, cx1, cy1, cx2, cy2;
+    if (Math.abs(bCx - aCx) >= Math.abs(bCy - aCy) * 0.55) {
+      // Connect horizontal sides for clean left->right / right->left flow
+      if (bCx >= aCx) { x1 = a.x + NODE_W; x2 = b.x; }
+      else { x1 = a.x; x2 = b.x + NODE_W; }
+      y1 = aCy + spread * 0.6;
+      y2 = bCy + spread * 0.6;
+      const dx = Math.max(60, Math.abs(x2 - x1) * 0.5);
+      cx1 = bCx >= aCx ? x1 + dx : x1 - dx;
+      cy1 = y1 + spread;
+      cx2 = bCx >= aCx ? x2 - dx : x2 + dx;
+      cy2 = y2 + spread;
+    } else {
+      // Vertical connector
+      if (bCy >= aCy) { y1 = a.y + NODE_H; y2 = b.y; }
+      else { y1 = a.y; y2 = b.y + NODE_H; }
+      x1 = aCx + spread * 0.8;
+      x2 = bCx + spread * 0.8;
+      const dy = Math.max(50, Math.abs(y2 - y1) * 0.5);
+      cx1 = x1 + spread;
+      cy1 = bCy >= aCy ? y1 + dy : y1 - dy;
+      cx2 = x2 + spread;
+      cy2 = bCy >= aCy ? y2 - dy : y2 + dy;
+    }
+    return {
+      d: `M ${x1.toFixed(1)} ${y1.toFixed(1)} C ${cx1.toFixed(1)} ${cy1.toFixed(1)}, ${cx2.toFixed(1)} ${cy2.toFixed(1)}, ${x2.toFixed(1)} ${y2.toFixed(1)}`,
+      lx: (x1 + 3 * cx1 + 3 * cx2 + x2) / 8,
+      ly: (y1 + 3 * cy1 + 3 * cy2 + y2) / 8,
+    };
+  }
+
+  function renderGraph(autoFit) {
+    edgesLayer.innerHTML = "";
+    labelsLayer.innerHTML = "";
+    nodesLayer.innerHTML = "";
+
+    const { nodes, edges } = visibleSubgraph();
+    hudCount.textContent = `${nodes.length}/${allNodes.length} tables · ${edges.length} edges`;
+
+    if (!nodes.length) {
+      const msg = el("text", { x: 400, y: 240, "text-anchor": "middle", fill: "var(--text-muted)", "font-size": 14 });
+      msg.textContent = "No objects in this view. Try switching to All Tables.";
+      nodesLayer.appendChild(msg);
+      return;
+    }
+
+    const pos = layout === "hub"
+      ? computeHubLayout(nodes, edges)
+      : (layout === "grid" ? computeGridLayout(nodes) : computeFlowLayout(nodes, edges));
+
+    // Bounds calculation
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    nodes.forEach((n) => {
+      const p = pos[n.id];
+      if (!p) return;
+      minX = Math.min(minX, p.x); minY = Math.min(minY, p.y);
+      maxX = Math.max(maxX, p.x + NODE_W); maxY = Math.max(maxY, p.y + NODE_H);
+    });
+    bounds = { minX: minX - 20, minY: minY - 30, maxX: maxX + 20, maxY: maxY + 30 };
+
+    // Count parallel edges between same pair so curves fan out cleanly
+    const pairCount = {}, pairSeen = {};
+    edges.forEach((e) => {
+      const key = e.from_node < e.to_node ? `${e.from_node}|${e.to_node}` : `${e.to_node}|${e.from_node}`;
+      pairCount[key] = (pairCount[key] || 0) + 1;
+    });
+
+    const showLabels = showLabelsChk.checked && (edges.length <= 45 || !!focusId);
+
+    // Draw edges (Child -> Parent arrow)
+    edges.forEach((e, idx) => {
+      const a = pos[e.from_node], b = pos[e.to_node];
+      if (!a || !b) return;
+      const key = e.from_node < e.to_node ? `${e.from_node}|${e.to_node}` : `${e.to_node}|${e.from_node}`;
+      const pIdx = pairSeen[key] || 0;
+      pairSeen[key] = pIdx + 1;
+      const geo = edgePath(a, b, pIdx, pairCount[key]);
+
+      const isOut = focusId && e.from_node === focusId;
+      const isIn = focusId && e.to_node === focusId;
+      const isSel = idx === selectedEdgeIdx;
+      const stroke = isSel ? "var(--accent)" : (isOut ? "var(--accent)" : (isIn ? "var(--success)" : "var(--code-cyan)"));
+      const marker = isSel || isOut ? "url(#fk-arrow-out)" : (isIn ? "url(#fk-arrow-in)" : "url(#fk-arrow-default)");
+      const opacity = (focusId && !isOut && !isIn) ? "0.18" : (isSel || isOut || isIn ? "0.95" : "0.72");
+
+      // Invisible wider hit path for easy clicking/hovering
+      const hit = el("path", {
+        d: geo.d, fill: "none", stroke: "transparent", "stroke-width": 12, class: "fk-edge",
+      });
+      const path = el("path", {
+        d: geo.d, fill: "none", stroke, "stroke-width": isSel || isOut || isIn ? 2.4 : 1.65,
+        "stroke-opacity": opacity, "marker-end": marker, class: "fk-edge",
+      });
+      const lblText = `${(e.from_columns || []).join(", ")} → ${(e.to_columns || []).join(", ")}`;
+      const onEnter = (ev) => {
+        path.setAttribute("stroke-width", "2.8");
+        path.setAttribute("stroke-opacity", "1");
+        edgeTip.textContent = `${shortTable(e.from_node)}.${(e.from_columns || []).join(",")} → ${shortTable(e.to_node)}.${(e.to_columns || []).join(",")}`;
+        edgeTip.style.display = "block";
+        const r = wrap.getBoundingClientRect();
+        edgeTip.style.left = Math.min(r.width - 200, Math.max(10, ev.clientX - r.left + 12)) + "px";
+        edgeTip.style.top = Math.max(10, ev.clientY - r.top - 30) + "px";
+      };
+      const onMove = (ev) => {
+        const r = wrap.getBoundingClientRect();
+        edgeTip.style.left = Math.min(r.width - 220, Math.max(10, ev.clientX - r.left + 12)) + "px";
+        edgeTip.style.top = Math.max(10, ev.clientY - r.top - 30) + "px";
+      };
+      const onLeave = () => {
+        path.setAttribute("stroke-width", isSel || isOut || isIn ? "2.4" : "1.65");
+        path.setAttribute("stroke-opacity", opacity);
+        edgeTip.style.display = "none";
+      };
+      const onClick = (ev) => {
+        ev.stopPropagation();
+        selectedEdgeIdx = idx;
+        renderGraph(false);
+        renderEdgeInspector(e);
+      };
+      [hit, path].forEach((p) => {
+        p.addEventListener("mouseenter", onEnter);
+        p.addEventListener("mousemove", onMove);
+        p.addEventListener("mouseleave", onLeave);
+        p.addEventListener("click", onClick);
+      });
+      edgesLayer.appendChild(path);
+      edgesLayer.appendChild(hit);
+
+      if (showLabels) {
+        const shortLbl = lblText.length > 26 ? lblText.slice(0, 24) + "…" : lblText;
+        const tw = Math.max(46, shortLbl.length * 6.0 + 10);
+        const bg = el("rect", {
+          x: geo.lx - tw / 2, y: geo.ly - 9, width: tw, height: 17, rx: 4,
+          fill: "var(--bg-card)", stroke: stroke, "stroke-width": 0.7, opacity: opacity === "0.18" ? "0.25" : "0.94",
+        });
+        const t = el("text", {
+          x: geo.lx, y: geo.ly + 3.5, "text-anchor": "middle", fill: "var(--text-secondary)",
+          "font-size": 9.5, "font-family": "ui-monospace, monospace", opacity: opacity === "0.18" ? "0.25" : "1",
+        });
+        t.textContent = shortLbl;
+        labelsLayer.appendChild(bg);
+        labelsLayer.appendChild(t);
+      }
+    });
+
+    // Draw table nodes
+    nodes.forEach((n) => {
+      const p = pos[n.id];
+      if (!p) return;
+      const isFocus = focusId === n.id;
+      const isView = n.object_type === "view";
+      const dIn = (inEdges[n.id] || []).length;
+      const dOut = (outEdges[n.id] || []).length;
+      const g = el("g", { class: "fk-node", transform: `translate(${p.x.toFixed(1)}, ${p.y.toFixed(1)})` });
+
+      const stroke = isFocus ? "var(--accent)" : (isView ? "var(--warning)" : "var(--border-strong)");
+      const barColor = isView ? "var(--warning)" : (isFocus ? "var(--accent)" : "var(--code-cyan)");
+
+      g.appendChild(el("rect", {
+        width: NODE_W, height: NODE_H, rx: 8,
+        fill: "var(--bg-card)", stroke: stroke, "stroke-width": isFocus ? 2.2 : 1.2,
+      }));
+      // Top accent strip
+      g.appendChild(el("rect", {
+        x: 1, y: 1, width: NODE_W - 2, height: 4, rx: 3, fill: barColor,
+      }));
+      const title = el("text", {
+        x: 12, y: 26, fill: "var(--text-primary)", "font-size": 12, "font-weight": 600,
+        "font-family": "ui-monospace, monospace",
+      });
+      title.textContent = n.name.length > 22 ? n.name.slice(0, 20) + "…" : n.name;
+      g.appendChild(title);
+
+      const meta = el("text", {
+        x: 12, y: 42, fill: "var(--text-muted)", "font-size": 10.5,
+      });
+      meta.textContent = `${n.object_type} · ${n.column_count} col · ↓${dIn} ↑${dOut}`;
+      g.appendChild(meta);
+
+      g.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        selectedEdgeIdx = -1;
+        renderNodeInspector(n.id);
+        renderGraph(false);
+      });
+      g.addEventListener("dblclick", (ev) => {
+        ev.stopPropagation();
+        focusId = n.id;
+        focusSelect.value = n.id;
+        renderNodeInspector(n.id);
+        renderGraph(true);
+      });
+      nodesLayer.appendChild(g);
+    });
+
+    if (autoFit) fitToView();
+    else applyTransform();
+  }
+
+  // Pan & Zoom handlers
+  let dragging = false, startX = 0, startY = 0, startCamX = 0, startCamY = 0;
+  wrap.addEventListener("mousedown", (e) => {
+    if (e.target.closest(".fk-zoom-bar")) return;
+    dragging = true;
+    wrap.classList.add("dragging");
+    startX = e.clientX; startY = e.clientY;
+    startCamX = cam.x; startCamY = cam.y;
+  });
+  window.addEventListener("mousemove", (e) => {
+    if (!dragging) return;
+    cam.x = startCamX + (e.clientX - startX);
+    cam.y = startCamY + (e.clientY - startY);
+    applyTransform();
+  });
+  window.addEventListener("mouseup", () => {
+    dragging = false;
+    wrap.classList.remove("dragging");
+  });
+  wrap.addEventListener("wheel", (e) => {
+    e.preventDefault();
+    const r = wrap.getBoundingClientRect();
+    const mx = e.clientX - r.left;
+    const my = e.clientY - r.top;
+    const factor = e.deltaY < 0 ? 1.12 : 0.89;
+    const nextS = Math.min(2.6, Math.max(0.15, cam.s * factor));
+    cam.x = mx - (mx - cam.x) * (nextS / cam.s);
+    cam.y = my - (my - cam.y) * (nextS / cam.s);
+    cam.s = nextS;
+    applyTransform();
+  }, { passive: false });
+
+  document.getElementById("fk-zoom-in").addEventListener("click", () => { cam.s = Math.min(2.6, cam.s * 1.2); applyTransform(); });
+  document.getElementById("fk-zoom-out").addEventListener("click", () => { cam.s = Math.max(0.15, cam.s / 1.2); applyTransform(); });
+  document.getElementById("fk-zoom-fit").addEventListener("click", fitToView);
+
+  // Toolbar controls
+  document.querySelectorAll("[data-fk-layout]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      layout = btn.getAttribute("data-fk-layout");
+      document.querySelectorAll("[data-fk-layout]").forEach((b) => b.classList.toggle("active", b === btn));
+      renderGraph(true);
+    });
+  });
+  document.querySelectorAll("[data-fk-scope]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      scope = btn.getAttribute("data-fk-scope");
+      focusId = ""; focusSelect.value = "";
+      document.querySelectorAll("[data-fk-scope]").forEach((b) => b.classList.toggle("active", b === btn));
+      renderGraph(true);
+    });
+  });
+  showLabelsChk.addEventListener("change", () => renderGraph(false));
+  focusSelect.addEventListener("change", () => {
+    focusId = focusSelect.value;
+    selectedEdgeIdx = -1;
+    renderGraph(true);
+    if (focusId) renderNodeInspector(focusId);
+  });
+  document.getElementById("fk-clear-focus").addEventListener("click", () => {
+    focusId = ""; focusSelect.value = ""; selectedEdgeIdx = -1;
+    renderGraph(true);
+  });
+
+  // Table search & focus buttons
+  const searchInput = document.getElementById("fk-table-search");
+  if (searchInput) {
+    searchInput.addEventListener("input", () => {
+      const q = searchInput.value.trim().toLowerCase();
+      document.querySelectorAll("#fk-rel-table tbody tr[data-rel-row]").forEach((tr) => {
+        tr.style.display = (!q || tr.getAttribute("data-rel-row").includes(q)) ? "" : "none";
+      });
+    });
+  }
+  document.querySelectorAll("[data-fk-focus-node]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const tgt = btn.getAttribute("data-fk-focus-node");
+      focusId = tgt; focusSelect.value = tgt; selectedEdgeIdx = -1;
+      renderGraph(true);
+      renderNodeInspector(tgt);
+      wrap.scrollIntoView({ behavior: "smooth", block: "center" });
+    });
+  });
+
+  // Initial render
+  renderGraph(true);
+  window.addEventListener("resize", fitToView);
+})();
+</script>
+{% endblock %}

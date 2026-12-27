@@ -1,0 +1,2086 @@
+{% extends "dashboard/base.html" %}
+{% block content %}
+<style>
+/* ── Scoped SaaS Redesign for AI Chat ONLY (zero impact on other pages) ── */
+.workspace-body:has(.cui-shell) {
+  padding: 14px 16px 12px;
+  max-width: none;
+}
+
+.cui-shell {
+  --cui-blue: #2563eb;
+  --cui-blue-hover: #1d4ed8;
+  --cui-blue-soft: rgba(37, 99, 235, 0.10);
+  --cui-blue-border: rgba(37, 99, 235, 0.28);
+  --cui-green-soft: rgba(22, 163, 74, 0.10);
+  --cui-green-border: rgba(22, 163, 74, 0.26);
+  --cui-shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.04), 0 1px 3px rgba(15, 23, 42, 0.03);
+  --cui-shadow-md: 0 4px 14px rgba(15, 23, 42, 0.06);
+  --cui-surface: var(--bg-card);
+  --cui-subtle: var(--bg-main);
+  --cui-line: var(--border);
+
+  display: flex;
+  gap: 14px;
+  height: calc(100vh - var(--toolbar-h) - 26px);
+  min-height: 540px;
+  width: 100%;
+  overflow: hidden;
+  position: relative;
+}
+
+html:not([data-theme="light"]) .cui-shell {
+  --cui-blue: #3b82f6;
+  --cui-blue-hover: #2563eb;
+  --cui-blue-soft: rgba(59, 130, 246, 0.16);
+  --cui-blue-border: rgba(96, 165, 250, 0.34);
+  --cui-green-soft: rgba(85, 194, 138, 0.12);
+  --cui-green-border: rgba(85, 194, 138, 0.28);
+  --cui-shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.22);
+  --cui-shadow-md: 0 6px 18px rgba(0, 0, 0, 0.28);
+}
+
+/* Main chat column */
+.cui-main {
+  flex: 1 1 0%;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+/* Top DB / Snapshot Toolbar */
+.cui-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 9px 12px;
+  background: var(--cui-surface);
+  border: 1px solid var(--cui-line);
+  border-radius: 12px;
+  box-shadow: var(--cui-shadow-sm);
+  flex-shrink: 0;
+}
+.cui-toolbar-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.cui-select-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 34px;
+  padding: 0 8px 0 10px;
+  background: var(--cui-subtle);
+  border: 1px solid var(--cui-line);
+  border-radius: 9px;
+  font-size: 12px;
+  color: var(--text-muted);
+  transition: border-color 120ms ease, background-color 120ms ease;
+}
+.cui-select-pill:focus-within {
+  border-color: var(--cui-blue);
+  background: var(--cui-surface);
+}
+.cui-select-pill svg {
+  width: 14px;
+  height: 14px;
+  color: var(--cui-blue);
+  flex-shrink: 0;
+}
+.cui-select-pill-lbl {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+.cui-select-pill select {
+  width: auto;
+  max-width: 190px;
+  margin: 0;
+  padding: 2px 4px;
+  border: none;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.cui-select-pill select:focus { outline: none; }
+
+.cui-turns-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 34px;
+  padding: 0 11px;
+  border-radius: 9px;
+  background: var(--cui-subtle);
+  border: 1px solid var(--cui-line);
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+.cui-turns-pill svg { width: 13px; height: 13px; color: var(--cui-blue); }
+
+.cui-tool-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 34px;
+  padding: 0 11px;
+  border-radius: 9px;
+  border: 1px solid var(--cui-line);
+  background: var(--cui-surface);
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  text-decoration: none;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+.cui-tool-btn:hover {
+  background: var(--bg-elevated);
+  border-color: var(--border-strong);
+  text-decoration: none;
+}
+.cui-tool-btn.active {
+  background: var(--cui-blue-soft);
+  border-color: var(--cui-blue-border);
+  color: var(--cui-blue);
+}
+.cui-tool-btn svg { width: 14px; height: 14px; flex-shrink: 0; }
+.cui-count-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 19px;
+  height: 19px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--cui-blue-soft);
+  color: var(--cui-blue);
+  font-size: 10.5px;
+  font-weight: 700;
+}
+
+/* Scrollable Conversation Stream */
+.cui-thread {
+  flex: 1 1 0%;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 2px 4px 10px 0;
+}
+
+/* Welcome Empty State */
+.cui-welcome {
+  margin: auto;
+  text-align: center;
+  max-width: 620px;
+  padding: 36px 24px;
+}
+.cui-welcome-icon {
+  width: 48px;
+  height: 48px;
+  margin: 0 auto 14px;
+  border-radius: 14px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--cui-blue-soft);
+  border: 1px solid var(--cui-blue-border);
+  color: var(--cui-blue);
+}
+.cui-welcome h1 {
+  margin: 0 0 6px;
+  font-size: 21px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: var(--text-primary);
+}
+.cui-welcome p {
+  margin: 0;
+  font-size: 13px;
+  color: var(--text-secondary);
+  line-height: 1.55;
+}
+.cui-chips {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 18px;
+}
+.cui-chip {
+  padding: 8px 13px;
+  border-radius: 999px;
+  border: 1px solid var(--cui-line);
+  background: var(--cui-surface);
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  box-shadow: var(--cui-shadow-sm);
+  transition: border-color 120ms ease, background-color 120ms ease, color 120ms ease, transform 120ms ease;
+}
+.cui-chip:hover {
+  border-color: var(--cui-blue-border);
+  background: var(--cui-blue-soft);
+  color: var(--cui-blue);
+  transform: translateY(-1px);
+}
+
+/* Turn wrapper inside stream */
+.chat-msg-user {
+  align-self: stretch;
+  max-width: 100%;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 12px 15px;
+  background: var(--cui-surface);
+  border: 1px solid var(--cui-line);
+  border-radius: 12px;
+  box-shadow: var(--cui-shadow-sm);
+  color: var(--text-primary);
+  font-size: 13.5px;
+  font-weight: 600;
+  word-break: break-word;
+}
+.cui-user-icon {
+  width: 28px;
+  height: 28px;
+  border-radius: 999px;
+  background: var(--cui-blue-soft);
+  color: var(--cui-blue);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+.cui-user-icon svg { width: 15px; height: 15px; }
+
+.chat-msg-bot {
+  flex-shrink: 0;
+  min-width: 0;
+  background: transparent;
+  border: none;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+/* Pipeline Process Bar (matches reference thin status bar) */
+.cui-pipe-bar {
+  background: var(--cui-surface);
+  border: 1px solid var(--cui-line);
+  border-radius: 11px;
+  box-shadow: var(--cui-shadow-sm);
+  overflow: hidden;
+}
+.cui-pipe-bar > summary {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 14px;
+  cursor: pointer;
+  user-select: none;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+.cui-pipe-bar > summary::-webkit-details-marker { display: none; }
+.cui-pipe-bar > summary:hover { background: var(--bg-elevated); }
+.cui-pipe-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cui-pipe-chev {
+  width: 13px;
+  height: 13px;
+  color: var(--text-muted);
+  transition: transform 150ms ease;
+  flex-shrink: 0;
+}
+.cui-pipe-bar[open] > summary .cui-pipe-chev { transform: rotate(90deg); }
+.cui-pipe-ok {
+  width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  background: var(--cui-green-soft);
+  color: var(--success);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+.cui-pipe-body {
+  border-top: 1px solid var(--cui-line);
+  padding: 10px 14px 12px 28px;
+  background: var(--cui-subtle);
+}
+
+/* Main Response Card */
+.cui-resp-card {
+  background: var(--cui-surface);
+  border: 1px solid var(--cui-line);
+  border-radius: 14px;
+  box-shadow: var(--cui-shadow-sm);
+  overflow: hidden;
+}
+
+/* Soft green/blue top summary strip */
+.cui-resp-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 10px 16px;
+  background: var(--cui-green-soft);
+  border-bottom: 1px solid var(--cui-green-border);
+}
+.cui-resp-strip.ai-mode {
+  background: var(--cui-blue-soft);
+  border-bottom-color: var(--cui-blue-border);
+}
+.cui-resp-strip-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.cui-strip-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--success);
+}
+.cui-resp-strip.ai-mode .cui-strip-badge { color: var(--cui-blue); }
+.cui-strip-chip {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 999px;
+  background: var(--cui-surface);
+  border: 1px solid var(--cui-line);
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+.cui-strip-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.cui-resp-body {
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+/* Normalized Question Block */
+.cui-q-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+.cui-q-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.cui-q-badge {
+  width: 26px;
+  height: 26px;
+  border-radius: 999px;
+  background: var(--cui-blue-soft);
+  color: var(--cui-blue);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 13px;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+.cui-q-lbl {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--cui-blue);
+  letter-spacing: 0.02em;
+}
+.cui-q-text {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+  margin-top: 1px;
+}
+.cui-copy-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 29px;
+  padding: 0 11px;
+  border-radius: 8px;
+  border: 1px solid var(--cui-blue-border);
+  background: var(--cui-blue-soft);
+  color: var(--cui-blue);
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 120ms ease;
+}
+.cui-copy-btn:hover { filter: brightness(0.96); }
+
+/* Output Tabs (Response | Table | Structure | Chart | Trace) */
+.cui-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+  padding: 4px;
+  border-radius: 10px;
+  background: var(--cui-subtle);
+  border: 1px solid var(--cui-line);
+  align-self: flex-start;
+}
+.cui-tabs .tab-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 12px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: all 120ms ease;
+}
+.cui-tabs .tab-btn svg { width: 13px; height: 13px; opacity: 0.8; }
+.cui-tabs .tab-btn:hover { color: var(--text-primary); background: var(--bg-elevated); }
+.cui-tabs .tab-btn.active {
+  background: var(--cui-surface);
+  border-color: var(--cui-blue-border);
+  color: var(--cui-blue);
+  font-weight: 600;
+  box-shadow: var(--cui-shadow-sm);
+}
+.cui-tabs .tab-btn.active svg { opacity: 1; color: var(--cui-blue); }
+
+.cui-resp-body .tab-panel { margin-top: 2px; }
+
+/* Summary Line with Check Icon */
+.cui-summary-lead {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  font-size: 13.5px;
+  line-height: 1.55;
+  color: var(--text-primary);
+}
+.cui-summary-lead-icon {
+  width: 20px;
+  height: 20px;
+  margin-top: 2px;
+  border-radius: 999px;
+  background: var(--success);
+  color: #fff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+.cui-summary-lead-icon svg { width: 12px; height: 12px; }
+
+/* Distribution Bars (clean blue -> teal gradient like reference) */
+.cui-shell .chat-dist-box {
+  background: var(--cui-subtle);
+  border: 1px solid var(--cui-line);
+  border-radius: 11px;
+  padding: 13px 15px;
+  margin: 10px 0 0;
+}
+.cui-shell .chat-dist-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--cui-blue);
+  margin-bottom: 10px;
+}
+.cui-shell .chat-dist-row {
+  grid-template-columns: minmax(70px, 130px) 1fr auto;
+  gap: 12px;
+  margin-top: 8px;
+}
+.cui-shell .chat-dist-label {
+  font-weight: 600;
+  color: var(--text-primary);
+}
+.cui-shell .chat-dist-track {
+  height: 10px;
+  background: var(--bg-elevated);
+  border-radius: 999px;
+}
+.cui-shell .chat-dist-fill {
+  background: linear-gradient(90deg, #2563eb, #14b8a6);
+  border-radius: 999px;
+}
+.cui-shell .chat-dist-val {
+  font-weight: 600;
+  font-size: 12px;
+  color: var(--text-primary);
+}
+
+/* Clean KPI, KV, Stats & Table cards inside response */
+.cui-shell .chat-kpi-card {
+  border-radius: 12px;
+  margin: 10px 0 0;
+  max-width: 360px;
+  border-color: var(--cui-blue-border);
+  background: linear-gradient(135deg, var(--cui-blue-soft), rgba(20, 184, 166, 0.06));
+}
+.cui-shell .chat-stat-card,
+.cui-shell .chat-kv-item {
+  border-radius: 10px;
+  background: var(--cui-subtle);
+  border-color: var(--cui-line);
+}
+.cui-shell .chat-sql-dropdown {
+  margin: 0;
+  border-radius: 10px;
+  border-color: var(--cui-line);
+}
+.cui-shell .chat-tbl-links { margin: 0; }
+.cui-shell .chat-msg-bot .table-wrap {
+  max-height: 380px;
+  overflow: auto;
+  border: 1px solid var(--cui-line);
+  border-radius: 10px;
+}
+
+/* Bottom-Fixed Composer */
+.cui-composer-area {
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.cui-composer {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 54px;
+  padding: 6px 8px 6px 14px;
+  background: var(--cui-surface);
+  border: 1px solid var(--cui-line);
+  border-radius: 14px;
+  box-shadow: var(--cui-shadow-md);
+  transition: border-color 140ms ease, box-shadow 140ms ease;
+}
+.cui-composer:focus-within {
+  border-color: var(--cui-blue);
+  box-shadow: 0 0 0 3px var(--cui-blue-soft), var(--cui-shadow-md);
+}
+.cui-composer-spark {
+  width: 22px;
+  height: 22px;
+  color: var(--cui-blue);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+.cui-composer input {
+  flex: 1;
+  border: none;
+  background: transparent;
+  margin: 0;
+  padding: 6px 2px;
+  font-size: 13.5px;
+  color: var(--text-primary);
+  outline: none;
+}
+.cui-send-btn {
+  width: 38px;
+  height: 38px;
+  border-radius: 999px;
+  border: none;
+  background: var(--cui-blue);
+  color: #ffffff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  box-shadow: 0 2px 6px rgba(37, 99, 235, 0.30);
+  transition: background-color 120ms ease, transform 120ms ease, opacity 120ms ease;
+}
+.cui-send-btn:hover { background: var(--cui-blue-hover); transform: scale(1.03); }
+.cui-send-btn:disabled { opacity: 0.45; cursor: not-allowed; transform: none; }
+
+.cui-composer-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 6px;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+.cui-privacy-line {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.cui-privacy-line svg { width: 12px; height: 12px; }
+
+/* ── Docked Right Chat History & Settings Sidebar ─────────────────── */
+.cui-side {
+  width: 286px;
+  flex: 0 0 286px;
+  display: flex;
+  flex-direction: column;
+  background: var(--cui-surface);
+  border: 1px solid var(--cui-line);
+  border-radius: 14px;
+  box-shadow: var(--cui-shadow-sm);
+  overflow: hidden;
+  transition: width 200ms ease, opacity 160ms ease, transform 200ms ease;
+}
+.cui-side.collapsed {
+  display: none;
+}
+
+.cui-side-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr 38px;
+  border-bottom: 1px solid var(--cui-line);
+  background: var(--cui-surface);
+  flex-shrink: 0;
+}
+.cui-side-tab {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 44px;
+  border: none;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: color 120ms ease, border-color 120ms ease, background-color 120ms ease;
+}
+.cui-side-tab svg { width: 14px; height: 14px; }
+.cui-side-tab:hover { color: var(--text-primary); background: var(--cui-subtle); }
+.cui-side-tab.active {
+  color: var(--cui-blue);
+  font-weight: 600;
+  border-bottom-color: var(--cui-blue);
+}
+.cui-side-close {
+  border: none;
+  border-left: 1px solid var(--cui-line);
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 18px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.cui-side-close:hover { color: var(--text-primary); background: var(--cui-subtle); }
+
+.cui-side-body {
+  flex: 1 1 0%;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.cui-new-btn {
+  width: 100%;
+  height: 38px;
+  border: none;
+  border-radius: 10px;
+  background: var(--cui-blue);
+  color: #ffffff;
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  cursor: pointer;
+  box-shadow: 0 2px 6px rgba(37, 99, 235, 0.25);
+  transition: background-color 120ms ease;
+  flex-shrink: 0;
+}
+.cui-new-btn:hover { background: var(--cui-blue-hover); }
+
+.cui-search-wrap {
+  position: relative;
+  flex-shrink: 0;
+}
+.cui-search-wrap svg {
+  position: absolute;
+  left: 10px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 13px;
+  height: 13px;
+  color: var(--text-muted);
+  pointer-events: none;
+}
+.cui-search-wrap input {
+  width: 100%;
+  height: 34px;
+  margin: 0;
+  padding: 0 10px 0 30px;
+  border-radius: 9px;
+  background: var(--cui-subtle);
+  border: 1px solid var(--cui-line);
+  font-size: 12px;
+}
+.cui-search-wrap input:focus { background: var(--cui-surface); border-color: var(--cui-blue); }
+
+.cui-hist-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.cui-thread-card {
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  gap: 4px;
+  padding: 10px 8px 10px 11px;
+  border-radius: 10px;
+  background: var(--cui-subtle);
+  border: 1px solid var(--cui-line);
+  transition: border-color 120ms ease, background-color 120ms ease;
+}
+.cui-thread-card:hover {
+  border-color: var(--border-strong);
+  background: var(--bg-elevated);
+}
+.cui-thread-card.active {
+  background: var(--cui-blue-soft);
+  border-color: var(--cui-blue-border);
+}
+.cui-thread-open {
+  flex: 1;
+  min-width: 0;
+  text-align: left;
+  background: transparent;
+  border: none;
+  padding: 0;
+  font-family: inherit;
+  cursor: pointer;
+}
+.cui-thread-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  line-height: 1.35;
+}
+.cui-thread-meta {
+  margin-top: 4px;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+.cui-thread-menu-btn {
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+.cui-thread-menu-btn:hover { background: var(--cui-surface); color: var(--text-primary); }
+.cui-thread-popover {
+  position: absolute;
+  top: 32px;
+  right: 8px;
+  z-index: 20;
+  min-width: 116px;
+  background: var(--cui-surface);
+  border: 1px solid var(--cui-line);
+  border-radius: 8px;
+  box-shadow: var(--cui-shadow-md);
+  padding: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.cui-thread-popover button {
+  width: 100%;
+  text-align: left;
+  border: none;
+  background: transparent;
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 12px;
+  padding: 6px 9px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.cui-thread-popover button:hover { background: var(--bg-elevated); }
+.cui-thread-popover button.danger { color: var(--danger); }
+.cui-thread-popover button.danger:hover { background: var(--danger-bg); }
+
+.cui-side-footer {
+  border-top: 1px solid var(--cui-line);
+  padding: 10px 12px;
+  background: var(--cui-subtle);
+  display: flex;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+/* Re-open arrow tab shown only when right sidebar is collapsed */
+.cui-reopen-tab {
+  position: fixed;
+  top: calc(var(--toolbar-h) + 18px);
+  right: 0;
+  width: 30px;
+  height: 44px;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  background: var(--cui-surface);
+  border: 1px solid var(--cui-line);
+  border-right: none;
+  border-radius: 10px 0 0 10px;
+  color: var(--cui-blue);
+  cursor: pointer;
+  z-index: 46;
+  box-shadow: var(--shadow-tab);
+}
+.cui-reopen-tab.visible { display: inline-flex; }
+.cui-reopen-tab:hover { background: var(--cui-blue-soft); }
+
+.cui-backdrop {
+  display: none;
+  position: fixed;
+  inset: var(--toolbar-h) 0 0 0;
+  background: var(--side-backdrop-bg);
+  z-index: 44;
+}
+
+/* Responsive tablet / smaller screens */
+@media (max-width: 1120px) {
+  .cui-side {
+    position: fixed;
+    top: var(--toolbar-h);
+    right: 0;
+    bottom: 0;
+    height: auto;
+    width: 310px;
+    max-width: 92vw;
+    border-radius: 0;
+    border-top: none;
+    border-right: none;
+    border-bottom: none;
+    box-shadow: var(--shadow-side);
+    z-index: 45;
+  }
+  .cui-side.collapsed { display: none; }
+  .cui-backdrop.open { display: block; }
+}
+@media (max-width: 760px) {
+  .cui-shell { height: calc(100vh - var(--toolbar-h) - 20px); }
+  .cui-toolbar { padding: 8px; }
+  .cui-select-pill select { max-width: 130px; }
+  .cui-q-row { flex-direction: column; align-items: flex-start; }
+}
+</style>
+
+<div class="cui-shell">
+  <!-- ══ LEFT: Main Conversation Workspace ════════════════════════════ -->
+  <div class="cui-main">
+    <!-- Database & Snapshot Selection Toolbar -->
+    <div class="cui-toolbar">
+      <div class="cui-toolbar-group">
+        <label class="cui-select-pill" title="Active database connection">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/><path d="M3 12c0 1.66 4 3 9 3s9-1.34 9-3"/></svg>
+          <span class="cui-select-pill-lbl">Database</span>
+          <select id="chat-source">
+            {% for s in nav_sources %}
+            <option value="{{ s.id }}" {% if nav_active_source and s.id == nav_active_source.id %}selected{% endif %}>{{ s.name|upper }} ({{ s.provider }})</option>
+            {% endfor %}
+          </select>
+        </label>
+
+        <label class="cui-select-pill" title="Pinned metadata snapshot">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>
+          <span class="cui-select-pill-lbl">Snapshot</span>
+          <select id="chat-snapshot">
+            {% for sn in snapshots %}
+            <option value="{{ sn.id }}" {% if sn.status == 'active' %}selected{% endif %}>v{{ sn.version_number }} · {{ sn.status }}</option>
+            {% endfor %}
+          </select>
+        </label>
+
+        <span class="cui-turns-pill" title="Active chat thread turn count (stored inside connected DB)">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+          <span id="chat-memory-badge">0 turns</span>
+        </span>
+      </div>
+
+      <div class="cui-toolbar-group">
+        <button type="button" class="cui-tool-btn active" id="btn-toggle-history" title="Show/Hide Chat History panel">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 15"/></svg>
+          <span>History</span>
+          <span class="cui-count-pill" id="top-hist-count">0</span>
+        </button>
+        <button type="button" class="cui-tool-btn" id="btn-toggle-settings" title="Show/Hide Chat Settings panel">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+          <span>Settings</span>
+        </button>
+        <a class="cui-tool-btn" href="/ai/" title="Hot-swap AI provider">
+          <span class="ai-dot"></span>
+          <span class="mono" style="font-size:11.5px;">{{ nav_ai.config.provider }} · {{ nav_ai.config.model }}</span>
+        </a>
+      </div>
+    </div>
+
+    <!-- Conversation Thread -->
+    <div class="cui-thread" id="chat-thread">
+      {% if not nav_active_source %}
+      <div class="notice" style="border-color:var(--warning);background:var(--warning-bg);color:var(--warning);margin:0;">
+        No database is connected yet. <a href="/connections/" style="color:inherit;text-decoration:underline;">Connect &amp; scan a database &rarr;</a> before asking questions.
+      </div>
+      {% endif %}
+      {% if nav_ai.config.provider != 'builtin' and nav_ai.config.provider != 'ollama' and not nav_ai.has_api_key %}
+      <div class="notice" style="border-color:var(--danger);background:var(--danger-bg);color:var(--danger);margin:0;">
+        AI provider <strong>{{ nav_ai.config.provider }}</strong> has no active API key. <a href="/ai/" style="color:inherit;text-decoration:underline;">Paste key &amp; click Save &amp; Test &rarr;</a>
+      </div>
+      {% endif %}
+
+      <div class="cui-welcome" id="chat-welcome">
+        <span class="cui-welcome-icon">
+          <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M12 3l1.9 4.9L19 9.8l-5.1 1.9L12 16.6l-1.9-4.9L5 9.8l5.1-1.9L12 3z"/><path d="M19 15l.9 2.1L22 18l-2.1.9L19 21l-.9-2.1L16 18l2.1-.9L19 15z"/></svg>
+        </span>
+        <h1>Ask your database safely</h1>
+        <p>Every question runs against the pinned snapshot with AST-validated read-only SQL. Conversations are stored inside the connected database (<code>_udb_chat_sessions</code>).</p>
+        <div class="cui-chips">
+          <button type="button" class="cui-chip prompt-chip" data-prompt="List all tables in the database">List all tables in the database</button>
+          <button type="button" class="cui-chip prompt-chip" data-prompt="Show the row counts for each table">Show the row counts for each table</button>
+          <button type="button" class="cui-chip prompt-chip" data-prompt="What columns exist in the primary table?">What columns exist in the primary table?</button>
+          <button type="button" class="cui-chip prompt-chip" data-prompt="Show me the most recent records">Show me the most recent records</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Bottom-Fixed Composer -->
+    <div class="cui-composer-area">
+      <form class="cui-composer" id="chat-form">
+        {% csrf_token %}
+        <span class="cui-composer-spark">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2l2.1 5.9L20 10l-5.9 2.1L12 18l-2.1-5.9L4 10l5.9-2.1L12 2zm7 12l.9 2.6L22.5 17.5l-2.6.9L19 21l-.9-2.6-2.6-.9 2.6-.9L19 14z"/></svg>
+        </span>
+        <input type="text" id="chat-input" autocomplete="off"
+               placeholder="Ask anything about {% if nav_active_source %}{{ nav_active_source.name|upper }}{% else %}your database{% endif %} (data, schema, follow-ups, or SQL help)..."
+               {% if not nav_active_source %}disabled{% endif %}>
+        <button type="submit" class="cui-send-btn" id="chat-send" title="Send (Enter)" {% if not nav_active_source %}disabled{% endif %}>
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <line x1="22" y1="2" x2="11" y2="13"></line>
+            <polygon points="22 2 15 22 11 13 2 9 22 2"></polygon>
+          </svg>
+        </button>
+      </form>
+      <div class="cui-composer-meta">
+        <span class="cui-privacy-line">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+          <span id="chat-privacy-hint">Privacy: 0 raw rows sent to AI (Code Summary mode)</span>
+        </span>
+        <span class="mono" id="chat-last-perf">Ready</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- Collapse Re-open Arrow Button -->
+  <button type="button" class="cui-reopen-tab" id="btn-arrow-side" title="Open History & Settings" aria-label="Open History and Settings panel">
+    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+      <polyline points="15 18 9 12 15 6"></polyline>
+    </svg>
+  </button>
+  <div class="cui-backdrop" id="chat-side-backdrop"></div>
+
+  <!-- ══ RIGHT: Docked Chat History & Settings Sidebar ════════════════ -->
+  <aside class="cui-side" id="chat-side-drawer" aria-hidden="false">
+    <div class="cui-side-tabs">
+      <button type="button" class="cui-side-tab active" data-side-tab="history">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+        <span>Chats</span>
+        <span class="cui-count-pill" id="hist-count">0</span>
+      </button>
+      <button type="button" class="cui-side-tab" data-side-tab="settings">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+        <span>Settings</span>
+      </button>
+      <button type="button" class="cui-side-close" id="btn-close-side" title="Collapse panel">&times;</button>
+    </div>
+
+    <!-- Chats Tab -->
+    <div class="cui-side-body" id="side-pane-history">
+      <button type="button" class="cui-new-btn" id="btn-new-chat">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+        <span>New Chat</span>
+      </button>
+      <div class="cui-search-wrap">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+        <input type="text" id="hist-filter" placeholder="Search chat threads…">
+      </div>
+      <div class="cui-hist-list" id="hist-list">
+        <div class="muted" style="font-size:12px;text-align:center;padding:24px 8px;">No saved chats yet for this database.</div>
+      </div>
+    </div>
+
+    <!-- Settings & Telemetry Tab -->
+    <div class="cui-side-body is-hidden" id="side-pane-settings">
+      <div class="chat-setting-title">Input / Output / Rate / Time</div>
+      <div class="chat-stat-grid">
+        <div class="chat-stat-box">
+          <div class="chat-stat-lbl">Input Tokens</div>
+          <div class="chat-stat-val accent" id="stat-in-tok">0</div>
+        </div>
+        <div class="chat-stat-box">
+          <div class="chat-stat-lbl">Output Tokens</div>
+          <div class="chat-stat-val" id="stat-out-tok">0</div>
+        </div>
+        <div class="chat-stat-box">
+          <div class="chat-stat-lbl">Output Rate</div>
+          <div class="chat-stat-val good" id="stat-rate">0 tok/s</div>
+        </div>
+        <div class="chat-stat-box">
+          <div class="chat-stat-lbl">Avg Time</div>
+          <div class="chat-stat-val" id="stat-avg-ms">0 ms</div>
+        </div>
+        <div class="chat-stat-box">
+          <div class="chat-stat-lbl">Last Time</div>
+          <div class="chat-stat-val" id="stat-last-ms">—</div>
+        </div>
+        <div class="chat-stat-box">
+          <div class="chat-stat-lbl">Tokens Saved</div>
+          <div class="chat-stat-val good" id="stat-saved">—</div>
+        </div>
+      </div>
+
+      <div class="chat-setting-group">
+        <div class="chat-setting-title">Query &amp; Context Limits</div>
+        <label class="chat-setting-field">
+          <span>Max Result Rows (1–500)</span>
+          <input type="number" id="cfg-max-rows" min="1" max="500" value="200">
+        </label>
+        <label class="chat-setting-field">
+          <span>Max Context Tables Sent to AI (1–30)</span>
+          <input type="number" id="cfg-max-tables" min="1" max="30" value="8">
+        </label>
+      </div>
+
+      <div class="chat-setting-group">
+        <div class="chat-setting-title">Response Behavior</div>
+        <label class="chat-toggle-row" title="When OFF, zero raw rows are sent to AI and summaries are built in deterministic code.">
+          <span>AI Summarize (sends sample rows)</span>
+          <input type="checkbox" id="chat-ai-summarize">
+        </label>
+        <label class="chat-toggle-row">
+          <span>Show Generated SQL Panel</span>
+          <input type="checkbox" id="cfg-show-sql" checked>
+        </label>
+        <label class="chat-toggle-row">
+          <span>Show Pipeline Process</span>
+          <input type="checkbox" id="cfg-show-pipeline" checked>
+        </label>
+        <label class="chat-toggle-row">
+          <span>Auto-Expand Pipeline Steps</span>
+          <input type="checkbox" id="cfg-expand-pipeline">
+        </label>
+      </div>
+
+      <div style="margin-top:4px;display:flex;gap:6px;">
+        <button type="button" class="btn btn-sm" id="cfg-reset" style="flex:1;">Reset Settings</button>
+        <a class="btn btn-sm" href="/ai/" style="flex:1;">AI Providers</a>
+      </div>
+    </div>
+
+    <div class="cui-side-footer">
+      <button type="button" class="btn btn-sm btn-danger" id="chat-clear-all" style="width:100%;" title="Delete all chat threads for this database">Clear All Threads</button>
+    </div>
+  </aside>
+</div>
+
+<script>
+(function () {
+  const form = document.getElementById("chat-form");
+  const input = document.getElementById("chat-input");
+  const thread = document.getElementById("chat-thread");
+  const welcome = document.getElementById("chat-welcome");
+  const srcSel = document.getElementById("chat-source");
+  const snapSel = document.getElementById("chat-snapshot");
+  const memBadge = document.getElementById("chat-memory-badge");
+  const newChatBtn = document.getElementById("btn-new-chat");
+  const clearAllBtn = document.getElementById("chat-clear-all");
+  const sendBtn = document.getElementById("chat-send");
+  const privacyHint = document.getElementById("chat-privacy-hint");
+  const lastPerf = document.getElementById("chat-last-perf");
+  const histList = document.getElementById("hist-list");
+  const histCount = document.getElementById("hist-count");
+  const topHistCount = document.getElementById("top-hist-count");
+  const histFilter = document.getElementById("hist-filter");
+  const sideDrawer = document.getElementById("chat-side-drawer");
+  const sideBackdrop = document.getElementById("chat-side-backdrop");
+  const btnToggleHist = document.getElementById("btn-toggle-history");
+  const btnToggleCfg = document.getElementById("btn-toggle-settings");
+  const btnArrowSide = document.getElementById("btn-arrow-side");
+  const btnCloseSide = document.getElementById("btn-close-side");
+  let activeSideTab = "history";
+
+  const aiSumChk = document.getElementById("chat-ai-summarize");
+  const cfgMaxRows = document.getElementById("cfg-max-rows");
+  const cfgMaxTables = document.getElementById("cfg-max-tables");
+  const cfgShowSql = document.getElementById("cfg-show-sql");
+  const cfgShowPipe = document.getElementById("cfg-show-pipeline");
+  const cfgExpandPipe = document.getElementById("cfg-expand-pipeline");
+  const cfgReset = document.getElementById("cfg-reset");
+
+  const statInTok = document.getElementById("stat-in-tok");
+  const statOutTok = document.getElementById("stat-out-tok");
+  const statRate = document.getElementById("stat-rate");
+  const statAvgMs = document.getElementById("stat-avg-ms");
+  const statLastMs = document.getElementById("stat-last-ms");
+  const statSaved = document.getElementById("stat-saved");
+
+  const csrfToken = form.querySelector("[name=csrfmiddlewaretoken]")?.value || "";
+  const PREF_KEY = "udip_chat_settings_v1";
+  let activeSessionId = "";
+  let cachedThreads = [];
+  let switchSeq = 0;
+  let sessionStats = { inTok: 0, outTok: 0, totalMs: 0, count: 0, lastSaved: null };
+
+  const ICON_SPARK = '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 2l2.1 5.9L20 10l-5.9 2.1L12 18l-2.1-5.9L4 10l5.9-2.1L12 2zm7 12l.9 2.6L22.5 17.5l-2.6.9L19 21l-.9-2.6-2.6-.9 2.6-.9L19 14z"/></svg>';
+  const ICON_CHECK = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>';
+  const ICON_CLOCK = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 15"/></svg>';
+  const ICON_COPY = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';
+  const ICON_TAB_RESP = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>';
+  const ICON_TAB_TBL = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18M9 21V9"/></svg>';
+  const ICON_TAB_STRUCT = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="3" width="6" height="4" rx="1"/><rect x="3" y="17" width="6" height="4" rx="1"/><rect x="15" y="17" width="6" height="4" rx="1"/><path d="M12 7v5M6 17v-3h12v3"/></svg>';
+  const ICON_TAB_CHART = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 20V10M12 20V4M6 20v-6"/></svg>';
+  const ICON_TAB_TRACE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 15"/></svg>';
+  const ICON_MORE = '<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="5" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="12" cy="19" r="2"/></svg>';
+
+  function makeSessionId() {
+    return "chat_" + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2, 7);
+  }
+  function esc(s) {
+    return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  }
+
+  function loadPrefs() {
+    try {
+      const p = JSON.parse(localStorage.getItem(PREF_KEY) || "{}");
+      if (p.maxRows) cfgMaxRows.value = p.maxRows;
+      if (p.maxTables) cfgMaxTables.value = p.maxTables;
+      if (typeof p.aiSummarize === "boolean") aiSumChk.checked = p.aiSummarize;
+      if (typeof p.showSql === "boolean") cfgShowSql.checked = p.showSql;
+      if (typeof p.showPipeline === "boolean") cfgShowPipe.checked = p.showPipeline;
+      if (typeof p.expandPipeline === "boolean") cfgExpandPipe.checked = p.expandPipeline;
+    } catch (_) {}
+    updatePrivacyHint();
+  }
+  function savePrefs() {
+    const p = {
+      maxRows: Number(cfgMaxRows.value) || 200,
+      maxTables: Number(cfgMaxTables.value) || 8,
+      aiSummarize: Boolean(aiSumChk.checked),
+      showSql: Boolean(cfgShowSql.checked),
+      showPipeline: Boolean(cfgShowPipe.checked),
+      expandPipeline: Boolean(cfgExpandPipe.checked),
+    };
+    try { localStorage.setItem(PREF_KEY, JSON.stringify(p)); } catch (_) {}
+    updatePrivacyHint();
+  }
+  function updatePrivacyHint() {
+    privacyHint.textContent = aiSumChk.checked
+      ? "Privacy: AI Summarize ON (sends up to 20 sample rows to AI)"
+      : "Privacy: 0 raw rows sent to AI (Code Summary mode)";
+  }
+  [aiSumChk, cfgMaxRows, cfgMaxTables, cfgShowSql, cfgShowPipe, cfgExpandPipe].forEach((el) => {
+    el?.addEventListener("change", savePrefs);
+  });
+  cfgReset?.addEventListener("click", () => {
+    cfgMaxRows.value = 200;
+    cfgMaxTables.value = 8;
+    aiSumChk.checked = false;
+    cfgShowSql.checked = true;
+    cfgShowPipe.checked = true;
+    cfgExpandPipe.checked = false;
+    savePrefs();
+  });
+
+  // Panel open/collapse state (docked open by default on desktop, drawer on tablet/mobile)
+  function isCompactViewport() { return window.innerWidth <= 1120; }
+  function syncToolbarActive() {
+    const open = !sideDrawer.classList.contains("collapsed");
+    btnToggleHist?.classList.toggle("active", open && activeSideTab === "history");
+    btnToggleCfg?.classList.toggle("active", open && activeSideTab === "settings");
+    btnArrowSide?.classList.toggle("visible", !open);
+    sideDrawer.setAttribute("aria-hidden", open ? "false" : "true");
+    sideBackdrop?.classList.toggle("open", open && isCompactViewport());
+  }
+  function setSideTab(target) {
+    activeSideTab = target;
+    document.querySelectorAll(".cui-side-tab").forEach((b) => {
+      b.classList.toggle("active", b.getAttribute("data-side-tab") === target);
+    });
+    document.getElementById("side-pane-history").classList.toggle("is-hidden", target !== "history");
+    document.getElementById("side-pane-settings").classList.toggle("is-hidden", target !== "settings");
+    syncToolbarActive();
+  }
+  function openDrawer(tabName) {
+    const isOpen = !sideDrawer.classList.contains("collapsed");
+    if (isOpen && activeSideTab === tabName) {
+      closeDrawer();
+      return;
+    }
+    sideDrawer.classList.remove("collapsed");
+    setSideTab(tabName);
+  }
+  function closeDrawer() {
+    sideDrawer.classList.add("collapsed");
+    syncToolbarActive();
+  }
+  if (isCompactViewport()) {
+    sideDrawer.classList.add("collapsed");
+  }
+  syncToolbarActive();
+
+  btnToggleHist?.addEventListener("click", () => openDrawer("history"));
+  btnToggleCfg?.addEventListener("click", () => openDrawer("settings"));
+  btnArrowSide?.addEventListener("click", () => openDrawer(activeSideTab || "history"));
+  btnCloseSide?.addEventListener("click", closeDrawer);
+  sideBackdrop?.addEventListener("click", closeDrawer);
+  window.addEventListener("resize", syncToolbarActive);
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      document.querySelectorAll(".cui-thread-popover").forEach((p) => p.remove());
+      if (isCompactViewport() && !sideDrawer.classList.contains("collapsed")) closeDrawer();
+    }
+  });
+  document.addEventListener("click", (e) => {
+    if (!e.target.closest(".cui-thread-menu-btn") && !e.target.closest(".cui-thread-popover")) {
+      document.querySelectorAll(".cui-thread-popover").forEach((p) => p.remove());
+    }
+  });
+  document.querySelectorAll(".cui-side-tab").forEach((btn) => {
+    btn.addEventListener("click", () => setSideTab(btn.getAttribute("data-side-tab")));
+  });
+
+  function resetTelemetry() {
+    sessionStats = { inTok: 0, outTok: 0, totalMs: 0, count: 0, lastSaved: null };
+    statInTok.textContent = "0";
+    statOutTok.textContent = "0";
+    statRate.textContent = "0 tok/s";
+    statAvgMs.textContent = "0 ms";
+    statLastMs.textContent = "—";
+    statSaved.textContent = "—";
+    lastPerf.textContent = "Ready";
+  }
+  function updateTelemetry(data) {
+    const inT = Number(data.input_tokens || data.estimated_prompt_tokens || 0);
+    const outT = Number(data.output_tokens || 0);
+    const ms = Number(data.duration_ms || 0);
+    sessionStats.inTok += inT;
+    sessionStats.outTok += outT;
+    sessionStats.totalMs += ms;
+    sessionStats.count += 1;
+    if (data.tokens_saved_pct != null) sessionStats.lastSaved = data.tokens_saved_pct;
+
+    statInTok.textContent = sessionStats.inTok.toLocaleString();
+    statOutTok.textContent = sessionStats.outTok.toLocaleString();
+    statRate.textContent = `${data.tokens_per_sec ?? 0} tok/s`;
+    statAvgMs.textContent = `${Math.round(sessionStats.totalMs / sessionStats.count)} ms`;
+    statLastMs.textContent = `${Math.round(ms)} ms`;
+    statSaved.textContent = sessionStats.lastSaved != null ? `${sessionStats.lastSaved}%` : "—";
+    lastPerf.textContent = `In ${inT} · Out ${outT} tok · ${data.tokens_per_sec ?? 0} tok/s · ${Math.round(ms)} ms`;
+  }
+
+  function fmtTime(iso) {
+    if (!iso) return "";
+    try {
+      const d = new Date(iso);
+      return d.toLocaleDateString([], { month: "short", day: "numeric" }) + " " +
+             d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    } catch (_) { return ""; }
+  }
+  function clearThreadMessages() {
+    thread.querySelectorAll(".chat-msg-user, .chat-msg-bot, .chat-switch-banner").forEach((el) => el.remove());
+  }
+
+  function renderThreads() {
+    const q = (histFilter?.value || "").trim().toLowerCase();
+    const items = cachedThreads.filter((t) => !q || (t.title || "").toLowerCase().includes(q));
+    histCount.textContent = String(cachedThreads.length);
+    if (topHistCount) topHistCount.textContent = String(cachedThreads.length);
+    if (!items.length) {
+      histList.innerHTML = `<div class="muted" style="font-size:12px;text-align:center;padding:24px 8px;">${q ? "No matching chats." : "No saved chats yet. Ask a question to start one."}</div>`;
+      return;
+    }
+    histList.innerHTML = items.map((t) => `
+      <div class="cui-thread-card ${t.id === activeSessionId ? "active" : ""}">
+        <button type="button" class="cui-thread-open" data-open-thread="${esc(t.id)}">
+          <div class="cui-thread-title">${esc(t.title || "New Chat")}</div>
+          <div class="cui-thread-meta">${esc(t.turn_count || 0)} result${(t.turn_count || 0) === 1 ? "" : "s"} · ${esc(fmtTime(t.updated_at))}</div>
+        </button>
+        <button type="button" class="cui-thread-menu-btn" data-menu-thread="${esc(t.id)}" data-cur-title="${esc(t.title || "")}" title="More actions" aria-label="Chat thread actions">${ICON_MORE}</button>
+      </div>
+    `).join("");
+
+    histList.querySelectorAll("[data-open-thread]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        loadThread(btn.getAttribute("data-open-thread"));
+        if (isCompactViewport()) closeDrawer();
+      });
+    });
+    histList.querySelectorAll("[data-menu-thread]").forEach((btn) => {
+      btn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        const card = btn.closest(".cui-thread-card");
+        const existing = card.querySelector(".cui-thread-popover");
+        document.querySelectorAll(".cui-thread-popover").forEach((p) => p.remove());
+        if (existing) return;
+
+        const sid = btn.getAttribute("data-menu-thread");
+        const curTitle = btn.getAttribute("data-cur-title") || "";
+        const pop = document.createElement("div");
+        pop.className = "cui-thread-popover";
+        pop.innerHTML = `
+          <button type="button" data-act="rename">Rename</button>
+          <button type="button" class="danger" data-act="delete">Delete</button>
+        `;
+        pop.querySelector('[data-act="rename"]').addEventListener("click", async () => {
+          pop.remove();
+          const nextTitle = prompt("Rename chat:", curTitle);
+          if (!nextTitle || !nextTitle.trim()) return;
+          await fetch(`/api/chat/threads/${encodeURIComponent(sid)}/`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json", "X-CSRFToken": csrfToken },
+            body: JSON.stringify({ source_id: srcSel.value, action: "rename", title: nextTitle.trim() }),
+          });
+          await refreshThreads();
+        });
+        pop.querySelector('[data-act="delete"]').addEventListener("click", async () => {
+          pop.remove();
+          if (!confirm("Delete this chat thread from the database?")) return;
+          await fetch(`/api/chat/threads/${encodeURIComponent(sid)}/`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json", "X-CSRFToken": csrfToken },
+            body: JSON.stringify({ source_id: srcSel.value, action: "delete" }),
+          });
+          if (sid === activeSessionId) startNewChat();
+          await refreshThreads();
+        });
+        card.appendChild(pop);
+      });
+    });
+  }
+  histFilter?.addEventListener("input", renderThreads);
+
+  async function refreshThreads() {
+    if (!srcSel?.value) return;
+    try {
+      const resp = await fetch(`/api/chat/threads/?source_id=${encodeURIComponent(srcSel.value)}`);
+      const data = await resp.json();
+      cachedThreads = data.threads || [];
+      const cur = cachedThreads.find((t) => t.id === activeSessionId);
+      const cnt = cur ? (cur.turn_count || 0) : 0;
+      memBadge.textContent = `${cnt} turn${cnt === 1 ? "" : "s"}`;
+      renderThreads();
+    } catch (_) {
+      cachedThreads = [];
+      renderThreads();
+    }
+  }
+
+  function startNewChat() {
+    activeSessionId = makeSessionId();
+    clearThreadMessages();
+    if (welcome) welcome.style.display = "block";
+    resetTelemetry();
+    memBadge.textContent = "0 turns";
+    renderThreads();
+    input.focus();
+  }
+  newChatBtn?.addEventListener("click", startNewChat);
+
+  function humanLabel(col) {
+    return String(col || "")
+      .replace(/[_\(\)\*]+/g, " ")
+      .replace(/\s+/g, " ")
+      .trim()
+      .replace(/\b\w/g, (m) => m.toUpperCase()) || String(col);
+  }
+  function fmtNum(val) {
+    if (val === null || val === undefined || val === "") return "—";
+    if (typeof val === "number" && Number.isFinite(val)) {
+      return val.toLocaleString(undefined, { maximumFractionDigits: 2 });
+    }
+    if (typeof val === "string" && /^-?\d+(\.\d+)?$/.test(val.trim())) {
+      const n = Number(val);
+      if (Number.isFinite(n)) return n.toLocaleString(undefined, { maximumFractionDigits: 2 });
+    }
+    return String(val);
+  }
+  function renderInlineMd(rawEscaped) {
+    return rawEscaped
+      .replace(/`([^`]+)`/g, '<code class="chat-inline-code">$1</code>')
+      .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+  }
+  function renderRichText(raw, snapshotId = "") {
+    const text = String(raw || "").replace(/\r\n/g, "\n").trim();
+    if (!text) return "";
+    const lines = text.split("\n");
+    let html = "";
+    let listItems = [];
+    let listOrdered = false;
+    function flushList() {
+      if (!listItems.length) return;
+      const allCodeChips = !listOrdered && listItems.length >= 6 && listItems.every((l) => /^`[^`]+`$/.test(l.trim()));
+      const tag = listOrdered ? "ol" : "ul";
+      const cls = allCodeChips ? ' class="chat-chip-list"' : "";
+      html += `<${tag}${cls}>` + listItems.map((it) => {
+        if (allCodeChips && snapshotId) {
+          const tblName = it.trim().slice(1, -1);
+          const href = `/snapshots/${encodeURIComponent(snapshotId)}/catalog/?table=${encodeURIComponent(tblName)}`;
+          return `<li><a class="chat-chip-link" href="${href}" title="Open ${esc(tblName)} in DB Explorer">${esc(tblName)}</a></li>`;
+        }
+        return `<li>${renderInlineMd(esc(it))}</li>`;
+      }).join("") + `</${tag}>`;
+      listItems = [];
+    }
+    for (const line of lines) {
+      const trimmed = line.trim();
+      if (!trimmed) { flushList(); continue; }
+      const bullet = trimmed.match(/^[-*]\s+(.+)$/);
+      const numbered = trimmed.match(/^\d+\.\s+(.+)$/);
+      if (bullet) {
+        if (listItems.length && listOrdered) flushList();
+        listOrdered = false;
+        listItems.push(bullet[1]);
+      } else if (numbered) {
+        if (listItems.length && !listOrdered) flushList();
+        listOrdered = true;
+        listItems.push(numbered[1]);
+      } else {
+        flushList();
+        html += `<p>${renderInlineMd(esc(trimmed))}</p>`;
+      }
+    }
+    flushList();
+    return `<div class="chat-md">${html}</div>`;
+  }
+
+  function buildBarSvg(cols, rows) {
+    if (!rows.length || cols.length < 2) {
+      return '<div class="muted" style="padding:12px;">Need at least 1 label column and 1 numeric column to visualize.</div>';
+    }
+    const txtMain = "var(--text-primary)";
+    const txtSub = "var(--text-secondary)";
+    const trackCol = "var(--bg-elevated)";
+    const numCol = cols.find((c) => rows.some((r) => typeof r[c] === "number" || (typeof r[c] === "string" && /^-?\d+(\.\d+)?$/.test(r[c])))) || cols[cols.length - 1];
+    const lblCol = cols.find((c) => c !== numCol) || cols[0];
+    const vals = rows.slice(0, 12).map((r) => ({ label: String(r[lblCol] ?? "—"), val: Number(r[numCol]) || 0 }));
+    const maxV = Math.max(...vals.map((v) => Math.abs(v.val)), 1);
+    const gid = "chat-bar-grad-" + Math.random().toString(36).slice(2, 7);
+    const bars = vals.map((v, i) => {
+      const y = 16 + i * 26;
+      const w = Math.max(6, (Math.max(0, v.val) / maxV) * 260);
+      return `<text x="152" y="${y + 13}" text-anchor="end" font-size="11" fill="${txtSub}" font-family="ui-monospace, monospace">${esc(v.label.slice(0, 20))}</text>
+              <rect x="160" y="${y}" width="260" height="17" rx="4" fill="${trackCol}"></rect>
+              <rect x="160" y="${y}" width="${w}" height="17" rx="4" fill="url(#${gid})"></rect>
+              <text x="428" y="${y + 13}" font-size="11" fill="${txtMain}" font-family="ui-monospace, monospace">${esc(fmtNum(v.val))}</text>`;
+    }).join("");
+    const h = Math.max(90, 28 + vals.length * 26);
+    return `<div class="chart-card-light">
+      <h3>${esc(humanLabel(numCol))} by ${esc(humanLabel(lblCol))}</h3>
+      <svg class="chart-svg" viewBox="0 0 510 ${h}">
+        <defs>
+          <linearGradient id="${gid}" x1="0%" x2="100%">
+            <stop offset="0%" stop-color="#2563eb"></stop>
+            <stop offset="100%" stop-color="#14b8a6"></stop>
+          </linearGradient>
+        </defs>
+        ${bars}
+      </svg>
+    </div>`;
+  }
+
+  function buildTableHtml(cols, rows) {
+    if (!rows.length) {
+      return '<div class="muted" style="padding:14px;">Live rows are not persisted in chat history — ask again to inspect fresh rows.</div>';
+    }
+    const isNumCol = cols.map((c) => rows.every((r) => r[c] === null || r[c] === undefined || r[c] === "" || typeof r[c] === "number"));
+    const thead = cols.map((c, idx) => `<th${isNumCol[idx] ? ' class="chat-num-cell"' : ""}>${esc(humanLabel(c))}</th>`).join("");
+    const tbody = rows.map(
+      (r) => `<tr>${cols.map((c, idx) => {
+        const val = r[c];
+        const disp = val === null || val === undefined || val === "" ? "—" : (isNumCol[idx] ? fmtNum(val) : String(val));
+        return `<td class="mono${isNumCol[idx] ? " chat-num-cell" : ""}">${esc(disp)}</td>`;
+      }).join("")}</tr>`
+    ).join("");
+    return `<div class="table-wrap"><table><thead><tr>${thead}</tr></thead><tbody>${tbody}</tbody></table></div>`;
+  }
+
+  function buildStructuredHtml(struct, cols, rows) {
+    if (!struct || !struct.kind || struct.kind === "empty") return "";
+    if (struct.kind === "metric") {
+      return `<div class="chat-kpi-card">
+        <div class="metric-icon cyan" style="width:42px;height:42px;border-radius:10px;">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:20px;height:20px;"><path d="M18 20V10M12 20V4M6 20v-6"/></svg>
+        </div>
+        <div>
+          <div class="chat-kpi-val">${esc(fmtNum(struct.value))}</div>
+          <div class="chat-kpi-lbl">${esc(struct.label)}</div>
+        </div>
+      </div>`;
+    }
+    if (struct.kind === "record") {
+      const displayFields = (struct.summary_fields && Object.keys(struct.summary_fields).length)
+        ? struct.summary_fields
+        : (struct.fields || {});
+      const items = Object.entries(displayFields).slice(0, 12).map(
+        ([k, v]) => `<div class="chat-kv-item"><div class="trace-lbl">${esc(humanLabel(k))}</div><div class="chat-kv-val">${esc(v ?? "—")}</div></div>`
+      ).join("");
+      return `<div class="chat-kv-grid">${items}</div>`;
+    }
+    if (struct.kind === "table") {
+      const statEntries = Object.entries(struct.numeric_stats || {}).slice(0, 4);
+      const statsHtml = statEntries.length
+        ? `<div class="chat-stat-grid">${statEntries.map(([col, st]) => `
+            <div class="chat-stat-card">
+              <div class="chat-stat-title">${esc(humanLabel(col))}</div>
+              <div class="chat-stat-nums">
+                <div><span>Sum</span> ${esc(fmtNum(st.sum))}</div>
+                <div><span>Avg</span> ${esc(fmtNum(st.avg))}</div>
+                <div><span>Min</span> ${esc(fmtNum(st.min))}</div>
+                <div><span>Max</span> ${esc(fmtNum(st.max))}</div>
+              </div>
+            </div>`).join("")}</div>`
+        : "";
+      const catEntries = Object.entries(struct.category_breakdowns || {}).slice(0, 2);
+      const distHtml = catEntries.map(([col, counts]) => {
+        const pairs = Object.entries(counts).slice(0, 6);
+        const total = pairs.reduce((acc, [, v]) => acc + Number(v || 0), 0) || 1;
+        const rowsHtml = pairs.map(([label, v]) => {
+          const pct = Math.round((Number(v || 0) / total) * 100);
+          return `<div class="chat-dist-row">
+            <div class="chat-dist-label" title="${esc(label)}">${esc(label)}</div>
+            <div class="chat-dist-track"><div class="chat-dist-fill" style="width:${Math.max(4, pct)}%;"></div></div>
+            <div class="chat-dist-val">${esc(fmtNum(v))} (${pct}%)</div>
+          </div>`;
+        }).join("");
+        return `<div class="chat-dist-box">
+          <div class="chat-dist-head"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 3v18h18"/><path d="M7 16l4-4 4 4 5-6"/></svg>${esc(humanLabel(col))} Distribution</div>
+          ${rowsHtml}
+        </div>`;
+      }).join("");
+      if (struct.show_summary_table && struct.summary_columns && struct.summary_rows?.length) {
+        return statsHtml + distHtml + `<div style="margin-top:10px;">${buildTableHtml(struct.summary_columns, struct.summary_rows)}</div>`;
+      }
+      if (rows.length) {
+        return statsHtml + distHtml + `<button type="button" class="btn btn-sm btn-primary open-tbl-tab" style="margin-top:10px;">View all ${rows.length} rows in Table &rarr;</button>`;
+      }
+      return statsHtml + distHtml;
+    }
+    return "";
+  }
+
+  function extractReferencedTables(data) {
+    const fromMeta = data.validation?.referenced_tables || data.referenced_tables || [];
+    const seen = new Set();
+    const out = [];
+    const pushName = (raw) => {
+      if (!raw) return;
+      const clean = String(raw).replace(/[`"'\[\]]/g, "").trim();
+      const short = clean.includes(".") ? clean.split(".").pop() : clean;
+      const low = (short || "").toLowerCase();
+      if (!short || ["information_schema", "tables", "columns", "views", "sqlite_master", "sqlite_schema", "pg_tables"].includes(low)) return;
+      if (!seen.has(low)) { seen.add(low); out.push(short); }
+    };
+    fromMeta.forEach(pushName);
+    if (!out.length && data.sql) {
+      const re = /\b(?:FROM|JOIN)\s+([`"\w.]+)/gi;
+      let m;
+      while ((m = re.exec(data.sql)) !== null) pushName(m[1]);
+    }
+    return out;
+  }
+
+  function buildTableLinksHtml(data, snapshotId) {
+    const tables = extractReferencedTables(data);
+    if (!tables.length || !snapshotId) return "";
+    const pills = tables.map((t) => {
+      const href = `/snapshots/${encodeURIComponent(snapshotId)}/catalog/?table=${encodeURIComponent(t)}`;
+      return `<a class="chat-tbl-link" href="${href}" title="Open ${esc(t)} in DB Explorer">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18M9 21V9"/></svg>
+        <span>${esc(t)}</span>
+        <span style="opacity:0.65;">↗</span>
+      </a>`;
+    }).join("");
+    return `<div class="chat-tbl-links"><span class="trace-lbl">Tables</span>${pills}</div>`;
+  }
+
+  function buildQuestionRow(normText) {
+    if (!normText) return "";
+    return `<div class="cui-q-row">
+      <div class="cui-q-left">
+        <span class="cui-q-badge">?</span>
+        <div style="min-width:0;">
+          <div class="cui-q-lbl">Question</div>
+          <div class="cui-q-text">${esc(normText)}</div>
+        </div>
+      </div>
+      <button type="button" class="cui-copy-btn copy-q-btn" data-copy-q="${esc(normText)}">${ICON_COPY}<span>Copy</span></button>
+    </div>`;
+  }
+
+  function wireTabs(container) {
+    container.querySelectorAll(".open-tbl-tab").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const tblBtn = container.querySelector('.tab-btn[data-t="tbl"]');
+        if (tblBtn) tblBtn.click();
+      });
+    });
+    container.querySelectorAll(".tab-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const target = btn.getAttribute("data-t");
+        container.querySelectorAll(".tab-btn").forEach((b) => b.classList.remove("active"));
+        btn.classList.add("active");
+        container.querySelectorAll(".tab-panel").forEach((p) => {
+          p.classList.toggle("active", p.getAttribute("data-p") === target);
+        });
+      });
+    });
+    container.querySelectorAll(".prompt-chip").forEach((chip) => {
+      chip.addEventListener("click", () => askQuestion(chip.getAttribute("data-prompt")));
+    });
+    container.querySelectorAll(".copy-q-btn").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        await navigator.clipboard.writeText(btn.getAttribute("data-copy-q") || "");
+        const span = btn.querySelector("span");
+        if (span) { span.textContent = "Copied"; setTimeout(() => { span.textContent = "Copy"; }, 1200); }
+      });
+    });
+    container.querySelectorAll(".copy-sql-btn").forEach((btn) => {
+      btn.addEventListener("click", async (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const pre = container.querySelector(".sql-pre");
+        if (!pre) return;
+        await navigator.clipboard.writeText(pre.textContent || "");
+        btn.textContent = "Copied";
+        setTimeout(() => { btn.textContent = "Copy"; }, 1200);
+      });
+    });
+  }
+
+  function makeUserCard(questionText) {
+    const userEl = document.createElement("div");
+    userEl.className = "chat-msg-user";
+    userEl.innerHTML = `<span class="cui-user-icon">${ICON_SPARK}</span><span>${esc(questionText)}</span>`;
+    return userEl;
+  }
+
+  function renderPipelineBar(data, steps) {
+    if (!cfgShowPipe.checked || !steps.length) return "";
+    const prov = String(data.provider_used || "local").toUpperCase();
+    const model = String(data.model_used || "").toUpperCase();
+    return `<details class="cui-pipe-bar" ${cfgExpandPipe.checked ? "open" : ""}>
+      <summary>
+        <span class="cui-pipe-left">
+          <svg class="cui-pipe-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polygon points="6 4 20 12 6 20 6 4"/></svg>
+          <span><strong>Pipeline Process</strong> · ${esc(prov)}${model ? ` (${esc(model)})` : ""} · IN ${esc(data.input_tokens ?? 0)} / OUT ${esc(data.output_tokens ?? 0)} TOK · ${esc(data.tokens_per_sec ?? 0)} TOK/S · ${esc(data.duration_ms ?? 0)} MS</span>
+        </span>
+        <span class="cui-pipe-ok">${ICON_CHECK}</span>
+      </summary>
+      <div class="cui-pipe-body">
+        <ul class="ev-list" style="margin:0;">${steps.map((s) => `<li>${esc(s)}</li>`).join("")}</ul>
+      </div>
+    </details>`;
+  }
+
+  function renderTurnIntoThread(data, userQuestion) {
+    if (welcome) welcome.style.display = "none";
+    thread.appendChild(makeUserCard(userQuestion));
+
+    const botEl = document.createElement("div");
+    botEl.className = "chat-msg-bot";
+
+    if (data.clarifying_question) {
+      const opts = (data.clarifying_options || []).map(
+        (o) => `<button type="button" class="cui-chip prompt-chip" data-prompt="${esc(o)}">${esc(o)}</button>`
+      ).join("");
+      botEl.innerHTML = `<div class="cui-resp-card"><div class="cui-resp-body">
+        <div class="trace-lbl">Clarification Needed</div>
+        <div style="color:var(--warning);font-weight:600;">${esc(data.clarifying_question)}</div>
+        ${opts ? `<div class="cui-chips" style="margin-top:4px;justify-content:flex-start;">${opts}</div>` : ""}
+      </div></div>`;
+    } else if (data.error) {
+      botEl.innerHTML = `<div class="cui-resp-card"><div class="code-panel" style="border:none;border-radius:0;">
+        <div class="code-panel-head"><span>Blocked / Error</span><span class="badge badge-failed">rejected</span></div>
+        <pre style="color:var(--danger);">${esc(data.error)}${data.sql ? "\n\nAttempted SQL:\n" + esc(data.sql) : ""}</pre>
+      </div></div>`;
+    } else if (!data.sql && data.response_summary) {
+      updateTelemetry(data);
+      const activeSnap = data.pinned_snapshot_id || data.snapshot_id || snapSel?.value || "";
+      const steps = data.reasoning_steps || [];
+      const intentLbl = data.intent === "schema_info" ? "Schema Answer" : (data.intent === "general" ? "Direct Answer" : "Assistant");
+      const metaStruct = esc(JSON.stringify({
+        intent: data.intent || "schema_info",
+        normalized_question: data.normalized_question || userQuestion,
+        active_database: data.active_database || srcSel.options[srcSel.selectedIndex]?.text || "",
+        pinned_snapshot_id: activeSnap,
+        tables_in_snapshot: data.tables_in_snapshot ?? null,
+        summary_source: data.summary_source || "code",
+        response_summary: data.response_summary,
+      }, null, 2));
+      botEl.innerHTML = `
+        ${renderPipelineBar(data, steps)}
+        <div class="cui-resp-card">
+          <div class="cui-resp-strip ai-mode">
+            <div class="cui-resp-strip-left">
+              <span class="cui-strip-badge"><span class="cui-pipe-ok" style="width:16px;height:16px;">${ICON_CHECK}</span>${esc(intentLbl)}</span>
+              <span class="cui-strip-chip">${esc(data.provider_used || "local")}</span>
+            </div>
+            <span class="cui-strip-meta">${ICON_CLOCK} In ${esc(data.input_tokens ?? 0)} · Out ${esc(data.output_tokens ?? 0)} · ${esc(data.tokens_per_sec ?? 0)} tok/s · ${esc(data.duration_ms ?? 0)} ms</span>
+          </div>
+          <div class="cui-resp-body">
+            ${buildQuestionRow(data.normalized_question || userQuestion)}
+            <div class="cui-tabs">
+              <button type="button" class="tab-btn active" data-t="resp">${ICON_TAB_RESP}<span>Response</span></button>
+              <button type="button" class="tab-btn" data-t="struct">${ICON_TAB_STRUCT}<span>Structure</span></button>
+              <button type="button" class="tab-btn" data-t="trace">${ICON_TAB_TRACE}<span>Trace</span></button>
+            </div>
+            <div class="tab-panel active" data-p="resp">${renderRichText(data.response_summary, activeSnap)}</div>
+            <div class="tab-panel" data-p="struct"><div class="code-panel"><div class="code-panel-head"><span>Structured Metadata Output</span></div><pre>${metaStruct}</pre></div></div>
+            <div class="tab-panel" data-p="trace">
+              <div class="trace-meta-grid">
+                <div><div class="trace-lbl">Snapshot</div><div class="mono cyan">${esc(activeSnap || "—")}</div></div>
+                <div><div class="trace-lbl">Active DB</div><div class="mono">${esc(data.active_database || srcSel.options[srcSel.selectedIndex]?.text || "—")}</div></div>
+                <div><div class="trace-lbl">Model</div><div class="mono">${esc(data.model_used || "—")}</div></div>
+                <div><div class="trace-lbl">Latency</div><div class="mono">${esc(data.duration_ms ?? 0)} ms</div></div>
+              </div>
+              ${steps.length ? `<ul class="ev-list" style="margin-top:8px;">${steps.map((s) => `<li>${esc(s)}</li>`).join("")}</ul>` : ""}
+            </div>
+          </div>
+        </div>`;
+    } else {
+      updateTelemetry(data);
+      const activeSnap = data.pinned_snapshot_id || data.snapshot_id || snapSel?.value || "";
+      const cols = data.columns || [];
+      const rows = data.rows || [];
+      const steps = data.reasoning_steps || [];
+      const checks = (data.validation?.ast_checks || []).map((c) => `<span class="badge badge-approved">${esc(c)}</span>`).join(" ");
+      const tableLinksHtml = buildTableLinksHtml(data, activeSnap);
+      const isAiSum = data.summary_source === "ai";
+      const stripText = isAiSum ? "AI Summary" : "Code Summary · 0 raw rows";
+      const sqlHtml = cfgShowSql.checked
+        ? `<details class="chat-sql-dropdown">
+            <summary>
+              <span class="chat-sql-summary-left">
+                <svg class="chat-sql-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>
+                <span>SQL Query (Read-Only)</span>
+                <span class="badge badge-approved">AST Verified</span>
+              </span>
+              <button type="button" class="btn btn-sm copy-sql-btn">Copy</button>
+            </summary>
+            <pre class="sql-pre">${esc(data.sql)}</pre>
+          </details>`
+        : "";
+      const structJson = esc(JSON.stringify(data.structured_output || {}, null, 2));
+      botEl.innerHTML = `
+        ${renderPipelineBar(data, steps)}
+        <div class="cui-resp-card">
+          <div class="cui-resp-strip ${isAiSum ? "ai-mode" : ""}">
+            <div class="cui-resp-strip-left">
+              <span class="cui-strip-badge"><span class="cui-pipe-ok" style="width:16px;height:16px;">${ICON_CHECK}</span>${esc(stripText)}</span>
+              <span class="cui-strip-chip">${rows.length} row${rows.length === 1 ? "" : "s"}</span>
+              ${data.active_database ? `<span class="cui-strip-chip">${esc(data.active_database)}</span>` : ""}
+            </div>
+            <span class="cui-strip-meta">${ICON_CLOCK} In ${esc(data.input_tokens ?? 0)} · Out ${esc(data.output_tokens ?? 0)} · ${esc(data.tokens_per_sec ?? 0)} tok/s · ${esc(data.duration_ms ?? 0)} ms</span>
+          </div>
+          <div class="cui-resp-body">
+            ${buildQuestionRow(data.normalized_question || userQuestion)}
+            ${tableLinksHtml}
+            ${sqlHtml}
+            <div class="cui-tabs">
+              <button type="button" class="tab-btn active" data-t="resp">${ICON_TAB_RESP}<span>Response</span></button>
+              <button type="button" class="tab-btn" data-t="tbl">${ICON_TAB_TBL}<span>Table (${rows.length})</span></button>
+              <button type="button" class="tab-btn" data-t="struct">${ICON_TAB_STRUCT}<span>Structure</span></button>
+              <button type="button" class="tab-btn" data-t="viz">${ICON_TAB_CHART}<span>Chart</span></button>
+              <button type="button" class="tab-btn" data-t="trace">${ICON_TAB_TRACE}<span>Trace</span></button>
+            </div>
+            <div class="tab-panel active" data-p="resp">
+              <div class="cui-summary-lead">
+                <span class="cui-summary-lead-icon">${ICON_CHECK}</span>
+                <div style="min-width:0;flex:1;">${renderRichText(data.response_summary, activeSnap)}</div>
+              </div>
+              ${buildStructuredHtml(data.structured_output, cols, rows)}
+            </div>
+            <div class="tab-panel" data-p="tbl">${buildTableHtml(cols, rows)}</div>
+            <div class="tab-panel" data-p="struct"><div class="code-panel"><div class="code-panel-head"><span>Dynamic Structured Output</span></div><pre>${structJson}</pre></div></div>
+            <div class="tab-panel" data-p="viz">${buildBarSvg(cols, rows)}</div>
+            <div class="tab-panel" data-p="trace">
+              <div class="trace-meta-grid">
+                <div><div class="trace-lbl">Snapshot</div><div class="mono cyan">${esc(activeSnap)}</div></div>
+                <div><div class="trace-lbl">Active DB</div><div class="mono">${esc(data.active_database || srcSel.options[srcSel.selectedIndex]?.text || "—")}</div></div>
+                <div><div class="trace-lbl">Input / Output</div><div class="mono">${esc(data.input_tokens ?? 0)} / ${esc(data.output_tokens ?? 0)} tok</div></div>
+                <div><div class="trace-lbl">Output Rate</div><div class="mono good">${esc(data.tokens_per_sec ?? 0)} tok/s</div></div>
+                <div><div class="trace-lbl">Latency</div><div class="mono">${esc(data.duration_ms ?? 0)} ms</div></div>
+                <div><div class="trace-lbl">Tokens Saved</div><div class="mono">${data.tokens_saved_pct != null ? esc(data.tokens_saved_pct) + "%" : "—"}</div></div>
+              </div>
+              <div style="margin-top:8px;display:flex;flex-wrap:wrap;gap:4px;">${checks}</div>
+              ${steps.length ? `<ul class="ev-list" style="margin-top:8px;">${steps.map((s) => `<li>${esc(s)}</li>`).join("")}</ul>` : ""}
+            </div>
+          </div>
+        </div>`;
+    }
+    thread.appendChild(botEl);
+    wireTabs(botEl);
+    thread.scrollTop = thread.scrollHeight;
+  }
+
+  async function loadThread(sessionId) {
+    if (!srcSel?.value || !sessionId) return;
+    activeSessionId = sessionId;
+    clearThreadMessages();
+    resetTelemetry();
+    try {
+      const resp = await fetch(`/api/chat/threads/${encodeURIComponent(sessionId)}/?source_id=${encodeURIComponent(srcSel.value)}`);
+      const data = await resp.json();
+      const turns = data.turns || [];
+      if (!turns.length) {
+        if (welcome) welcome.style.display = "block";
+      } else {
+        turns.forEach((t) => renderTurnIntoThread(t, t.question));
+      }
+      memBadge.textContent = `${turns.length} turn${turns.length === 1 ? "" : "s"}`;
+      renderThreads();
+    } catch (_) {
+      if (welcome) welcome.style.display = "block";
+    }
+  }
+
+  async function switchDatabaseContext() {
+    if (!srcSel?.value) return;
+    const seq = ++switchSeq;
+    const sourceId = srcSel.value;
+    const label = srcSel.options[srcSel.selectedIndex]?.text || "database";
+    activeSessionId = makeSessionId();
+    cachedThreads = [];
+    clearThreadMessages();
+    resetTelemetry();
+    memBadge.textContent = "0 turns";
+    if (welcome) welcome.style.display = "block";
+    renderThreads();
+    try {
+      const url = new URL(window.location.href);
+      url.searchParams.set("source_id", sourceId);
+      window.history.replaceState({}, "", url.toString());
+    } catch (_) {}
+
+    sendBtn.disabled = true;
+    input.disabled = true;
+    snapSel.innerHTML = '<option value="">Loading…</option>';
+    try {
+      const resp = await fetch(`/api/chat/snapshots/?source_id=${encodeURIComponent(sourceId)}`);
+      if (seq !== switchSeq) return;
+      const data = await resp.json();
+      if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
+      const snaps = data.snapshots || [];
+      snapSel.innerHTML = "";
+      if (!snaps.length) {
+        const opt = document.createElement("option");
+        opt.value = "";
+        opt.textContent = "No snapshots (auto-scan)";
+        snapSel.appendChild(opt);
+      } else {
+        snaps.forEach((sn) => {
+          const opt = document.createElement("option");
+          opt.value = sn.id;
+          opt.textContent = `v${sn.version_number} · ${sn.status}`;
+          if (sn.status === "active") opt.selected = true;
+          snapSel.appendChild(opt);
+        });
+      }
+      input.placeholder = `Ask anything about ${label}...`;
+      const banner = document.createElement("div");
+      banner.className = "chat-switch-banner";
+      banner.style.cssText = "font-size:11.5px;color:var(--text-muted);text-align:center;padding:4px 12px;border:1px solid var(--border);border-radius:999px;align-self:center;background:var(--bg-card);";
+      banner.textContent = `Active DB: ${label} · isolated snapshot & chat history`;
+      thread.appendChild(banner);
+      await refreshThreads();
+      if (seq !== switchSeq) return;
+      if (cachedThreads.length) {
+        await loadThread(cachedThreads[0].id);
+      } else {
+        startNewChat();
+      }
+    } catch (err) {
+      if (seq !== switchSeq) return;
+      snapSel.innerHTML = '<option value="">Error loading snapshots</option>';
+      const errBanner = document.createElement("div");
+      errBanner.className = "notice";
+      errBanner.style.borderColor = "var(--danger)";
+      errBanner.textContent = `Could not load snapshots for ${label}: ${err.message || err}`;
+      thread.appendChild(errBanner);
+    } finally {
+      if (seq === switchSeq) {
+        sendBtn.disabled = false;
+        input.disabled = false;
+      }
+    }
+  }
+
+  srcSel?.addEventListener("change", switchDatabaseContext);
+  clearAllBtn?.addEventListener("click", async () => {
+    if (!srcSel?.value) return;
+    if (!confirm("Delete ALL chat threads for this database?")) return;
+    await fetch("/api/chat/memory/clear/", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-CSRFToken": csrfToken },
+      body: JSON.stringify({ source_id: srcSel.value }),
+    });
+    cachedThreads = [];
+    startNewChat();
+  });
+
+  async function askQuestion(question) {
+    const q = (question || "").trim();
+    if (!q || !srcSel?.value) return;
+    if (!activeSessionId) activeSessionId = makeSessionId();
+    if (welcome) welcome.style.display = "none";
+    input.value = "";
+    sendBtn.disabled = true;
+
+    const userEl = makeUserCard(q);
+    thread.appendChild(userEl);
+
+    const botEl = document.createElement("div");
+    botEl.className = "chat-msg-bot";
+    botEl.innerHTML = `<div class="cui-resp-card"><div class="cui-resp-body" style="flex-direction:row;align-items:center;gap:10px;color:var(--text-secondary);"><div class="spinner" style="width:16px;height:16px;border-width:2px;"></div><span>Routing, validating &amp; running securely…</span></div></div>`;
+    thread.appendChild(botEl);
+    thread.scrollTop = thread.scrollHeight;
+
+    try {
+      const resp = await fetch("/api/chat/", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-CSRFToken": csrfToken },
+        body: JSON.stringify({
+          source_id: srcSel.value,
+          snapshot_id: snapSel?.value || null,
+          question: q,
+          ai_summarize: Boolean(aiSumChk?.checked),
+          session_id: activeSessionId,
+          max_rows: Number(cfgMaxRows.value) || 200,
+          max_context_tables: Number(cfgMaxTables.value) || 8,
+        }),
+      });
+      const data = await resp.json();
+      userEl.remove();
+      botEl.remove();
+      renderTurnIntoThread(data, q);
+      await refreshThreads();
+    } catch (err) {
+      botEl.innerHTML = `<div class="notice" style="border-color:var(--danger);">Request failed: ${esc(err)}</div>`;
+    } finally {
+      sendBtn.disabled = false;
+      thread.scrollTop = thread.scrollHeight;
+      input.focus();
+    }
+  }
+
+  form.addEventListener("submit", (e) => {
+    e.preventDefault();
+    askQuestion(input.value);
+  });
+
+  document.querySelectorAll("#chat-welcome .prompt-chip").forEach((chip) => {
+    chip.addEventListener("click", () => askQuestion(chip.getAttribute("data-prompt")));
+  });
+
+  loadPrefs();
+  (async () => {
+    if (srcSel?.value) {
+      await refreshThreads();
+      if (cachedThreads.length) {
+        await loadThread(cachedThreads[0].id);
+      } else {
+        activeSessionId = makeSessionId();
+      }
+    }
+  })();
+})();
+</script>
+{% endblock %}

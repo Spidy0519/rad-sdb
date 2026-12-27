@@ -1,0 +1,25 @@
+# Changelog
+
+All notable changes to `rad-sdb` are documented in this file.
+Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
+
+## [0.1.0] - 2026-12-27
+
+### Added
+- Official `rad-sdb` PyPI package under `src/rad_sdb/` with single-port `rad` launcher CLI (`--port`, `--host`, `--no-browser`, `--version`).
+- Cross-platform `~/.rad/` home directory with non-destructive migration from legacy `./.udb/` and wheel-safe programmatic Alembic runner.
+- Wheel-safe programmatic Alembic runner and clean zero-demo-data first run.
+- Encrypted-at-rest `SecretVault` (OS `keyring` preferred with Fernet file fallback via `cryptography`).
+- Deterministic PII masking (`mask_pii_for_ai`) and server-enforced `disable_row_sharing` before any cloud AI summarization.
+- Per-dialect SQL function **allow-list** in `sql_guard.py`, recursive CTE blocking, MySQL conditional-comment blocking, and derived-table column validation.
+- Cooperative & driver-level SQL query cancellation (`QueryCancellationRegistry` + `POST /api/v1/queries/{query_id}/cancel`) and per-dialect execution timeouts.
+- Unified `DatabaseAdapter` facade (`test_connection`, `get_metadata`, `get_relationships`, `validate`, `execute`) and missing-FK heuristic `suggest_relationships()`.
+- Optional `snowflake` (key-pair / OAuth) and `databricks` (PAT / OAuth, Unity Catalog) connectors.
+- `TrustedHostMiddleware`, explicit CORS configuration, `/mcp/` bearer-token auth middleware, SSRF validation on AI `base_url`, and per-client rate limiting.
+- Polished MCP Tools dashboard UI with consistent inline Lucide icons and equal-height cards.
+- GitHub Actions 3-OS CI (`ubuntu-latest`, `windows-latest`, `macos-latest`) with `pip-audit`, `bandit`, `gitleaks`, and Trusted Publishing workflow (`.github/workflows/publish.yml`).
+- `SECURITY.md`, `CONTRIBUTING.md`, `.env.example`, and `Dockerfile`.
+
+### Fixed
+- Fixed Django static file serving with `DEBUG=False` using `django.views.static.serve`.
+- Fixed cross-workspace chat session IDOR, `.env` CRLF injection, arbitrary `file://` secret traversal, XSS in search palette and `|safe` JSON embeds (`|json_script`), MSSQL TLS default (`TrustServerCertificate=no`), SQLite `PRAGMA` quote escaping, and log redaction gaps.

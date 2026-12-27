@@ -1,0 +1,190 @@
+{% extends "dashboard/base.html" %}
+{% block content %}
+<div class="page-header">
+  <div class="page-title-row">
+    <span class="page-title-icon">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M18 20V10M12 20V4M6 20v-6"/></svg>
+    </span>
+    <div>
+      <h1 class="page-title">Monitoring Overview</h1>
+      <p class="page-subtitle">Catalog coverage, snapshot health, and semantic review progress across your workspace.</p>
+    </div>
+  </div>
+  <div class="header-actions">
+    <a class="btn" href="/runs/"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg> Scan Runs</a>
+    <a class="btn btn-primary" href="/chat/"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg> Open AI Chat</a>
+  </div>
+</div>
+
+<!-- Metric Cards with Icons -->
+<div class="grid-metrics">
+  <div class="metric-card">
+    <div>
+      <div class="metric-val">{{ ov.scan_success_rate }}%</div>
+      <div class="metric-lbl">Scan Success ({{ ov.scan_succeeded }}/{{ ov.scan_total }})</div>
+    </div>
+    <span class="metric-icon green"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg></span>
+  </div>
+  <div class="metric-card">
+    <div>
+      <div class="metric-val">{{ ov.sources_count }}</div>
+      <div class="metric-lbl">Connected Databases</div>
+    </div>
+    <span class="metric-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/><path d="M3 12c0 1.66 4 3 9 3s9-1.34 9-3"/></svg></span>
+  </div>
+  <div class="metric-card">
+    <div>
+      <div class="metric-val">{{ ov.objects_count }}</div>
+      <div class="metric-lbl">Active Tables &amp; Views</div>
+    </div>
+    <span class="metric-icon cyan"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18M9 21V9"/></svg></span>
+  </div>
+  <div class="metric-card">
+    <div>
+      <div class="metric-val">{{ ov.columns_count }}</div>
+      <div class="metric-lbl">Cataloged Columns</div>
+    </div>
+    <span class="metric-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg></span>
+  </div>
+  <div class="metric-card">
+    <div>
+      <div class="metric-val">{{ ov.mapping_counts.approved }}/{{ ov.mapping_total }}</div>
+      <div class="metric-lbl">Approved Mappings</div>
+    </div>
+    <span class="metric-icon amber"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg></span>
+  </div>
+</div>
+
+<!-- Elevated Theme-Aware Chart Cards -->
+<div class="grid-2">
+  <section class="chart-card-light">
+    <h3><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M18 20V10M12 20V4M6 20v-6"/></svg> Columns per Table (Active Snapshots)</h3>
+    <svg id="bar-chart" class="chart-svg" viewBox="0 0 460 220"></svg>
+  </section>
+  <section class="chart-card-light">
+    <h3><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21.21 15.89A10 10 0 1 1 8 2.83"/><path d="M22 12A10 10 0 0 0 12 2v10z"/></svg> Semantic Mapping Review Status</h3>
+    <svg id="donut-chart" class="chart-svg" viewBox="0 0 460 220"></svg>
+  </section>
+</div>
+
+{{ table_sizes_data|json_script:"ov-tables-data" }}
+{{ mapping_counts_data|json_script:"ov-counts-data" }}
+<script>
+(function () {
+  const ns = "http://www.w3.org/2000/svg";
+  const txtMain = "var(--text-primary)";
+  const txtSub = "var(--text-secondary)";
+  const trackCol = "var(--bg-elevated)";
+
+  const tables = JSON.parse(document.getElementById("ov-tables-data").textContent || "[]");
+  const barSvg = document.getElementById("bar-chart");
+  const defs = document.createElementNS(ns, "defs");
+  const grad = document.createElementNS(ns, "linearGradient");
+  grad.setAttribute("id", "udip-bar-grad");
+  grad.setAttribute("x1", "0%"); grad.setAttribute("x2", "100%");
+  const s1 = document.createElementNS(ns, "stop");
+  s1.setAttribute("offset", "0%"); s1.setAttribute("stop-color", "#3b82f6");
+  const s2 = document.createElementNS(ns, "stop");
+  s2.setAttribute("offset", "100%"); s2.setAttribute("stop-color", "#65b9b3");
+  grad.appendChild(s1); grad.appendChild(s2); defs.appendChild(grad); barSvg.appendChild(defs);
+
+  if (tables.length) {
+    const maxVal = Math.max(...tables.map((t) => t.column_count), 1);
+    const left = 148, width = 266, rowH = Math.min(26, 180 / tables.length);
+    tables.forEach((t, i) => {
+      const y = 16 + i * (rowH + 6);
+      const lbl = document.createElementNS(ns, "text");
+      lbl.setAttribute("x", left - 10); lbl.setAttribute("y", y + rowH * 0.68);
+      lbl.setAttribute("text-anchor", "end"); lbl.setAttribute("fill", txtSub);
+      lbl.setAttribute("font-size", "11"); lbl.setAttribute("font-family", "ui-monospace, monospace");
+      lbl.textContent = t.name.length > 20 ? t.name.slice(0, 19) + "…" : t.name;
+      barSvg.appendChild(lbl);
+      const track = document.createElementNS(ns, "rect");
+      track.setAttribute("x", left); track.setAttribute("y", y);
+      track.setAttribute("width", width); track.setAttribute("height", rowH - 3);
+      track.setAttribute("rx", 4); track.setAttribute("fill", trackCol);
+      barSvg.appendChild(track);
+      const rect = document.createElementNS(ns, "rect");
+      rect.setAttribute("x", left); rect.setAttribute("y", y);
+      rect.setAttribute("width", Math.max(8, (t.column_count / maxVal) * width));
+      rect.setAttribute("height", rowH - 3); rect.setAttribute("rx", 4);
+      rect.setAttribute("fill", "url(#udip-bar-grad)");
+      barSvg.appendChild(rect);
+      const val = document.createElementNS(ns, "text");
+      val.setAttribute("x", left + width + 8);
+      val.setAttribute("y", y + rowH * 0.68);
+      val.setAttribute("fill", txtMain); val.setAttribute("font-size", "11");
+      val.setAttribute("font-family", "ui-monospace, monospace");
+      val.textContent = String(t.column_count);
+      barSvg.appendChild(val);
+    });
+  } else {
+    const txt = document.createElementNS(ns, "text");
+    txt.setAttribute("x", 230); txt.setAttribute("y", 110);
+    txt.setAttribute("text-anchor", "middle"); txt.setAttribute("fill", txtSub);
+    txt.textContent = "No scanned tables yet.";
+    barSvg.appendChild(txt);
+  }
+
+  const counts = JSON.parse(document.getElementById("ov-counts-data").textContent || "{}");
+  const donutSvg = document.getElementById("donut-chart");
+  const series = [
+    ["Approved", counts.approved || 0, "#55c28a"],
+    ["Needs Review", counts.needs_review || 0, "#e6ad5a"],
+    ["Rejected", counts.rejected || 0, "#d96b75"],
+    ["Stale", counts.stale || 0, "#64748b"],
+  ];
+  const total = series.reduce((a, s) => a + s[1], 0);
+  const cx = 115, cy = 110, r = 64, circ = 2 * Math.PI * r;
+  const bgRing = document.createElementNS(ns, "circle");
+  bgRing.setAttribute("cx", cx); bgRing.setAttribute("cy", cy); bgRing.setAttribute("r", r);
+  bgRing.setAttribute("fill", "none"); bgRing.setAttribute("stroke", trackCol); bgRing.setAttribute("stroke-width", "18");
+  donutSvg.appendChild(bgRing);
+
+  if (total > 0) {
+    let offset = 0;
+    series.forEach(([_lbl, v, color]) => {
+      if (!v) return;
+      const frac = v / total;
+      const seg = document.createElementNS(ns, "circle");
+      seg.setAttribute("cx", cx); seg.setAttribute("cy", cy); seg.setAttribute("r", r);
+      seg.setAttribute("fill", "none"); seg.setAttribute("stroke", color); seg.setAttribute("stroke-width", "18");
+      seg.setAttribute("stroke-dasharray", `${frac * circ} ${circ}`);
+      seg.setAttribute("stroke-dashoffset", String(-offset));
+      seg.setAttribute("transform", `rotate(-90 ${cx} ${cy})`);
+      donutSvg.appendChild(seg);
+      offset += frac * circ;
+    });
+  }
+  const centerTxt = document.createElementNS(ns, "text");
+  centerTxt.setAttribute("x", cx); centerTxt.setAttribute("y", cy + 4);
+  centerTxt.setAttribute("text-anchor", "middle"); centerTxt.setAttribute("fill", txtMain);
+  centerTxt.setAttribute("font-size", "20"); centerTxt.setAttribute("font-weight", "700");
+  centerTxt.textContent = String(total);
+  donutSvg.appendChild(centerTxt);
+  const centerSub = document.createElementNS(ns, "text");
+  centerSub.setAttribute("x", cx); centerSub.setAttribute("y", cy + 20);
+  centerSub.setAttribute("text-anchor", "middle"); centerSub.setAttribute("fill", txtSub);
+  centerSub.setAttribute("font-size", "9.5");
+  centerSub.textContent = "MAPPINGS";
+  donutSvg.appendChild(centerSub);
+
+  series.forEach(([label, v, color], idx) => {
+    const y = 66 + idx * 28;
+    const dot = document.createElementNS(ns, "rect");
+    dot.setAttribute("x", 222); dot.setAttribute("y", y - 10); dot.setAttribute("width", 12); dot.setAttribute("height", 12);
+    dot.setAttribute("rx", 3); dot.setAttribute("fill", color);
+    donutSvg.appendChild(dot);
+    const t = document.createElementNS(ns, "text");
+    t.setAttribute("x", 242); t.setAttribute("y", y); t.setAttribute("fill", txtSub); t.setAttribute("font-size", "12");
+    t.textContent = `${label}`;
+    donutSvg.appendChild(t);
+    const n = document.createElementNS(ns, "text");
+    n.setAttribute("x", 390); n.setAttribute("y", y); n.setAttribute("text-anchor", "end");
+    n.setAttribute("fill", txtMain); n.setAttribute("font-size", "12"); n.setAttribute("font-family", "ui-monospace, monospace");
+    n.textContent = String(v);
+    donutSvg.appendChild(n);
+  });
+})();
+</script>
+{% endblock %}

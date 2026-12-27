@@ -1,0 +1,43 @@
+{% extends "dashboard/base.html" %}
+{% block content %}
+<div class="page-header">
+  <div class="page-title-row">
+    <span class="page-title-icon">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+    </span>
+    <div>
+      <h1 class="page-title">Settings</h1>
+      <p class="page-subtitle">Runtime configuration and enforced UDIP safety policies.</p>
+    </div>
+  </div>
+</div>
+
+<div class="grid-2">
+  <section class="card">
+    <h2 class="section-title"><span class="section-title-left"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="2" y="3" width="20" height="8" rx="2"/><rect x="2" y="13" width="20" height="8" rx="2"/><line x1="6" y1="7" x2="6.01" y2="7"/><line x1="6" y1="17" x2="6.01" y2="17"/></svg> Environment &amp; Metadata Storage</span></h2>
+    <div class="trace-meta-grid" style="grid-template-columns:1fr;gap:10px;">
+      <div><div class="trace-lbl">API Endpoint</div><div class="mono cyan">{{ api_url }}</div></div>
+      <div><div class="trace-lbl">Workspace ID</div><div class="mono">{{ workspace_id }}</div></div>
+      <div><div class="trace-lbl">Storage Mode</div><div class="mono"><span class="badge badge-approved">{{ runtime.storage_mode|default:"in_db" }}</span></div></div>
+      <div><div class="trace-lbl">Connection Registry</div><div class="mono">{{ runtime.connections_registry_path|default:".udb/connections.json" }}</div></div>
+      <div><div class="trace-lbl">Metadata Prefix (SQLite/MySQL)</div><div class="mono">{{ runtime.metadata_table_prefix|default:"_udb_" }}*</div></div>
+      <div><div class="trace-lbl">Metadata Schema (PostgreSQL / SQL Server)</div><div class="mono">{{ runtime.metadata_schema_pg|default:"udb_meta" }}</div></div>
+      <div><div class="trace-lbl">Auto Schema Drift Detection</div><div class="mono">{% if runtime.auto_detect_schema_drift %}<span class="badge badge-approved">enabled</span>{% else %}<span class="badge">disabled</span>{% endif %}</div></div>
+      <div><div class="trace-lbl">AI Context Budget</div><div class="mono">max {{ runtime.ai_max_context_tables|default:8 }} tables / {{ runtime.ai_max_context_chars|default:4500 }} chars</div></div>
+      <div><div class="trace-lbl">Registered Connectors</div><div style="display:flex;gap:5px;flex-wrap:wrap;margin-top:3px;">{% for p in providers %}<span class="badge badge-info">{{ p }}</span>{% endfor %}</div></div>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2 class="section-title"><span class="section-title-left"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg> Enforced Safety Guarantees</span></h2>
+    <ul class="safety-list">
+      <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="20 6 9 17 4 12"/></svg><span>In <code>in_db</code> mode, metadata lives inside dedicated <code>_udb_*</code> tables (or <code>udb_meta</code> schema) inside each connected database — business tables and rows are never modified.</span></li>
+      <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="20 6 9 17 4 12"/></svg><span>Snapshots are immutable and promoted atomically; failed scans keep the last good snapshot active.</span></li>
+      <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="20 6 9 17 4 12"/></svg><span>Source introspection, MCP SQL tools, and AI queries enforce read-only sessions (<code>mode=ro</code>, <code>SET SESSION TRANSACTION READ ONLY</code>, <code>default_transaction_read_only = on</code>).</span></li>
+      <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="20 6 9 17 4 12"/></svg><span>SQLGlot AST guard explicitly blocks AI &amp; MCP queries from accessing any <code>_udb_*</code> or <code>udb_meta.*</code> internal metadata tables.</span></li>
+      <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="20 6 9 17 4 12"/></svg><span>No plaintext source passwords stored — <code>.udb/connections.json</code> holds only connection pointers and <code>SecretRef</code> URIs.</span></li>
+      <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="20 6 9 17 4 12"/></svg><span>Semantic suggestions require explicit review before becoming trusted context facts, and zero raw source rows are sent to LLMs by default.</span></li>
+    </ul>
+  </section>
+</div>
+{% endblock %}

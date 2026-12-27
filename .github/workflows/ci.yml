@@ -1,0 +1,52 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test-matrix:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        python-version: ["3.11", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Install package and test extras
+        run: uv sync --extra mysql --extra postgres --extra mcp --extra dev
+      - name: Environment doctor
+        run: uv run rad doctor
+      - name: Lint (ruff)
+        run: uv run ruff check src tests
+      - name: Type check (mypy)
+        run: uv run mypy src
+      - name: Unit, integration, and security tests
+        run: uv run pytest -q
+      - name: Build wheel & verify package contents
+        run: |
+          uv build
+          python -c "import pathlib, zipfile; w = next(pathlib.Path('dist').glob('*.whl')); names = zipfile.ZipFile(w).namelist(); assert any('templates/' in n for n in names), 'missing templates'; assert any('static/' in n for n in names), 'missing static'; assert any('icons/' in n for n in names), 'missing icons'; assert any('alembic/' in n for n in names), 'missing alembic'; assert not any(n.endswith(('.sqlite', '.db')) for n in names), 'demo db leaked into wheel'; print('Wheel OK:', len(names), 'files')"
+
+  security-scans:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+      - name: Static security scan (bandit)
+        run: uvx bandit -r src -ll
+      - name: Dependency audit (pip-audit)
+        run: uvx pip-audit
+      - name: Secret scan (gitleaks)
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

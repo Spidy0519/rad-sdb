@@ -1,0 +1,498 @@
+{% extends "dashboard/base.html" %}
+{% block content %}
+<div class="swap-wrap">
+  <!-- Segmented Sub-Tabs matching AI-API Swap / Connections UI -->
+  <div class="swap-top-tabs mcp-subtabs">
+    <button type="button" class="swap-top-tab {% if initial_tab == 'tools' %}active{% endif %}" data-mcp-tab="tools">
+      <svg class="mcp-ic" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></svg>
+      <span>Tools ({{ mcp.tools_count }})</span>
+    </button>
+    <button type="button" class="swap-top-tab {% if initial_tab == 'connect' %}active{% endif %}" data-mcp-tab="connect">
+      <svg class="mcp-ic" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/></svg>
+      <span>Connect Clients</span>
+    </button>
+    <button type="button" class="swap-top-tab {% if initial_tab == 'playground' %}active{% endif %}" data-mcp-tab="playground">
+      <svg class="mcp-ic" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><polygon points="6 3 20 12 6 21 6 3"/></svg>
+      <span>Playground</span>
+    </button>
+    <button type="button" class="swap-top-tab {% if initial_tab == 'resources' %}active{% endif %}" data-mcp-tab="resources">
+      <svg class="mcp-ic" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M10 9H8"/><path d="M16 13H8"/><path d="M16 17H8"/></svg>
+      <span>Resources ({{ mcp.resources_count }})</span>
+    </button>
+    <button type="button" class="swap-top-tab {% if initial_tab == 'logs' %}active{% endif %}" data-mcp-tab="logs">
+      <svg class="mcp-ic" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2"/></svg>
+      <span>Recent Calls ({{ mcp.recent_calls|length }})</span>
+    </button>
+  </div>
+
+  <!-- Server Status Section -->
+  <section class="mcp-server-card">
+    <div class="mcp-server-top">
+      <div class="mcp-server-identity">
+        <div class="mcp-server-icon" aria-hidden="true">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M6.3 20.3a2.4 2.4 0 0 0 3.4 0L12 18l-6-6-2.3 2.3a2.4 2.4 0 0 0 0 3.4Z"/><path d="m2 22 3-3"/><path d="M7.5 13.5 10 11"/><path d="M10.5 16.5 13 14"/><path d="m18 3-4 4h6l-4 4"/></svg>
+        </div>
+        <div class="mcp-server-meta">
+          <div class="mcp-server-title-row">
+            <h1 class="mcp-server-title">UDIP MCP Server</h1>
+            {% if mcp.http_mounted %}
+            <span class="mcp-status-pill is-live"><span class="mcp-status-dot"></span>Live &middot; Streamable HTTP</span>
+            {% elif mcp.sdk_available %}
+            <span class="mcp-status-pill is-ready"><span class="mcp-status-dot"></span>SDK Ready</span>
+            {% else %}
+            <span class="mcp-status-pill is-warn"><span class="mcp-status-dot"></span>Install mcp extra</span>
+            {% endif %}
+          </div>
+          <div class="mcp-server-sub">
+            <span class="mono">{{ mcp.server_name }}</span> v{{ mcp.version }}
+            <span class="mcp-dot-sep">&middot;</span>
+            <span>{{ mcp.tools_count }} read-only tools</span>
+            <span class="mcp-dot-sep">&middot;</span>
+            <span>{{ mcp.resources_count }} resources</span>
+            <span class="mcp-dot-sep">&middot;</span>
+            <span>{{ mcp.prompts_count }} prompts</span>
+            {% if mcp.sdk_version %}
+            <span class="mcp-dot-sep">&middot;</span>
+            <span class="mcp-sdk-ver">mcp SDK {{ mcp.sdk_version }}</span>
+            {% endif %}
+          </div>
+        </div>
+      </div>
+      <div class="mcp-server-actions">
+        <button type="button" class="btn btn-sm mcp-action-btn" data-mcp-copy="{{ mcp.http_url }}">
+          <svg class="mcp-ic" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>
+          <span>Copy HTTP URL</span>
+        </button>
+        <button type="button" class="btn btn-sm btn-primary mcp-action-btn" data-jump-tab="playground">
+          <svg class="mcp-ic" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.95" stroke-linecap="round" stroke-linejoin="round"><polygon points="6 3 20 12 6 21 6 3"/></svg>
+          <span>Try Playground</span>
+        </button>
+      </div>
+    </div>
+
+    <!-- Live Endpoint Bar (HTTP + STDIO) -->
+    <div class="mcp-endpoint-bar">
+      <div class="mcp-endpoint-seg">
+        <span class="mcp-ep-ico" aria-hidden="true">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/><path d="M2 12h20"/></svg>
+        </span>
+        <span class="mcp-ep-badge is-http">HTTP</span>
+        <span class="mcp-endpoint-url" title="Streamable HTTP MCP Endpoint (also works without trailing slash)">{{ mcp.http_url }}</span>
+        <button type="button" class="btn btn-sm mcp-copy-btn" data-mcp-copy="{{ mcp.http_url }}">
+          <svg class="mcp-ic" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>
+          <span>Copy</span>
+        </button>
+      </div>
+      <div class="mcp-endpoint-divider" aria-hidden="true"></div>
+      <div class="mcp-endpoint-seg">
+        <span class="mcp-ep-badge is-stdio">STDIO</span>
+        <span class="mcp-endpoint-url is-cmd" title="{{ mcp.stdio_command }}">python -m rad_sdb.apps.mcp --transport stdio</span>
+        <button type="button" class="btn btn-sm mcp-copy-btn" data-mcp-copy="{{ mcp.stdio_command }}">
+          <svg class="mcp-ic" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>
+          <span>Copy Cmd</span>
+        </button>
+      </div>
+    </div>
+  </section>
+
+  <!-- ══ TAB 1: TOOLS CATALOG ══════════════════════════════════════════ -->
+  <div id="mcp-tab-tools" class="{% if initial_tab != 'tools' %}is-hidden{% endif %}">
+    <div class="swap-section-head mcp-section-head">
+      <div class="mcp-section-title-row">
+        <svg class="mcp-section-ico" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/><path d="m3.3 7 8.7 5 8.7-5"/><path d="M12 22V12"/></svg>
+        <h2>Exposed MCP Tools</h2>
+      </div>
+      <p>Connect any external project or AI IDE to inspect schemas, FK graphs, diffs, trusted metadata context, and run AST-guarded read-only SQL — zero write access, zero raw secret exposure.</p>
+    </div>
+
+    <div class="mcp-filter-bar">
+      <button type="button" class="btn btn-sm btn-primary mcp-filter-btn" data-cat-filter="all">
+        <svg class="mcp-ic" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"/></svg>
+        <span>All ({{ mcp.tools_count }})</span>
+      </button>
+      {% for cat in categories %}
+      <button type="button" class="btn btn-sm mcp-filter-btn" data-cat-filter="{{ cat }}">{{ cat }}</button>
+      {% endfor %}
+    </div>
+
+    <div class="mcp-tools-grid" id="mcp-tools-grid">
+      {% for tool in mcp.tools %}
+      <article class="mcp-tool-card" data-category="{{ tool.category }}">
+        <div class="mcp-tool-head">
+          <div class="mcp-tool-head-left">
+            <div class="mcp-tool-icon" data-tool-icon="{{ tool.name }}" data-tool-cat="{{ tool.category }}" aria-hidden="true">
+              {% if tool.name == 'list_databases' %}
+              <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14a9 3 0 0 0 18 0V5"/><path d="M3 12a9 3 0 0 0 18 0"/></svg>
+              {% elif tool.name == 'get_database_overview' %}
+              <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v16a2 2 0 0 0 2 2h16"/><path d="M18 17V9"/><path d="M13 17V5"/><path d="M8 17v-3"/></svg>
+              {% elif tool.name == 'list_tables' %}
+              <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3H5a2 2 0 0 0-2 2v4m6-6h10a2 2 0 0 1 2 2v4M9 3v18m0 0h10a2 2 0 0 0 2-2V9M9 21H5a2 2 0 0 1-2-2V9m0 0h18"/></svg>
+              {% elif tool.name == 'describe_table' %}
+              <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M8 13h2"/><path d="M14 13h2"/><path d="M8 17h2"/><path d="M14 17h2"/></svg>
+              {% elif tool.name == 'search_metadata' %}
+              <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+              {% elif tool.name == 'get_relationships' %}
+              <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M9 17H7A5 5 0 0 1 7 7h2"/><path d="M15 7h2a5 5 0 1 1 0 10h-2"/><line x1="8" x2="16" y1="12" y2="12"/></svg>
+              {% elif tool.name == 'get_schema_diff' %}
+              <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><circle cx="5" cy="6" r="3"/><path d="M12 6h5a2 2 0 0 1 2 2v7"/><path d="m15 9-3-3 3-3"/><circle cx="19" cy="18" r="3"/><path d="M12 18H7a2 2 0 0 1-2-2V9"/><path d="m9 15 3 3-3 3"/></svg>
+              {% elif tool.name == 'get_trusted_context' %}
+              <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="m9 12 2 2 4-4"/></svg>
+              {% elif tool.name == 'list_semantic_mappings' %}
+              <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="m12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83Z"/><path d="m22 17.65-9.17 4.16a2 2 0 0 1-1.66 0L2 17.65"/><path d="m22 12.65-9.17 4.16a2 2 0 0 1-1.66 0L2 12.65"/></svg>
+              {% elif tool.name == 'execute_readonly_sql' %}
+              <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" x2="20" y1="19" y2="19"/></svg>
+              {% elif tool.name == 'ask_database' %}
+              <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z"/><path d="M20 3v4"/><path d="M22 5h-4"/></svg>
+              {% else %}
+              <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></svg>
+              {% endif %}
+            </div>
+            <div class="mcp-tool-title-wrap">
+              <div class="mcp-tool-name">{{ tool.name }}</div>
+              <div class="mcp-tool-cat">{{ tool.category }}</div>
+            </div>
+          </div>
+          <div class="mcp-tool-badges">
+            <span class="mcp-badge-ro">RO</span>
+            {% if tool.ast_guarded %}<span class="mcp-badge-ast">AST</span>{% endif %}
+          </div>
+        </div>
+
+        <div class="mcp-tool-desc">{{ tool.description }}</div>
+
+        <div class="mcp-tool-bottom">
+          {% if tool.input_schema.properties %}
+          <div class="mcp-params">
+            {% for pname, pspec in tool.input_schema.properties.items %}
+            <span class="mcp-param-pill {% if pname in tool.input_schema.required %}req{% endif %}" title="{{ pspec.description|default:pspec.type }}">
+              {{ pname }}{% if pname in tool.input_schema.required %}*{% endif %}: {{ pspec.type }}
+            </span>
+            {% endfor %}
+          </div>
+          {% else %}
+          <div class="mcp-params"><span class="mcp-param-pill is-empty">no arguments</span></div>
+          {% endif %}
+
+          <div class="mcp-tool-foot">
+            <span class="mcp-req-meta">
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="7.5" cy="15.5" r="5.5"/><path d="m21 2-9.6 9.6"/><path d="m15.5 7.5 3 3L22 7l-3-3"/></svg>
+              <span>{% if tool.input_schema.required %}{{ tool.input_schema.required|length }} required{% else %}0 required{% endif %}</span>
+            </span>
+            <button type="button" class="btn btn-sm mcp-try-btn" data-try-tool="{{ tool.name }}">
+              <span>Try Tool</span>
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg>
+            </button>
+          </div>
+        </div>
+      </article>
+      {% endfor %}
+    </div>
+  </div>
+
+  <!-- ══ TAB 2: CONNECT CLIENTS ════════════════════════════════════════ -->
+  <div id="mcp-tab-connect" class="{% if initial_tab != 'connect' %}is-hidden{% endif %}">
+    <div class="swap-section-head">
+      <h2>Connect External Projects &amp; AI Clients</h2>
+      <p>Copy a snippet into your client's MCP configuration file. Keep RAD-SDB running (<code>rad</code>) for Streamable HTTP, or spawn it via <code>stdio</code> from Claude Desktop.</p>
+    </div>
+
+    <div class="mcp-config-grid">
+      {% for key, cfg in mcp.client_configs.items %}
+      <section class="card">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px;">
+          <h3 class="section-title" style="margin:0;">{{ cfg.label }}</h3>
+          <button type="button" class="btn btn-sm" data-mcp-copy-target="mcp-cfg-{{ key }}">Copy</button>
+        </div>
+        <p class="muted" style="font-size:11.5px;margin:0 0 10px;">{{ cfg.file_hint }}</p>
+        <pre class="mcp-code-box" id="mcp-cfg-{{ key }}">{{ cfg.json }}</pre>
+      </section>
+      {% endfor %}
+    </div>
+
+    <section class="card" style="margin-top:14px;">
+      <h3 class="section-title" style="margin:0 0 6px;">Standalone CLI Server</h3>
+      <p class="muted" style="font-size:12px;margin:0 0 8px;">You can also run the MCP server standalone via the <code>udb</code> CLI on any transport:</p>
+      <pre class="mcp-code-box">uv run --no-sync udb mcp tools
+uv run --no-sync udb mcp serve --transport stdio
+uv run --no-sync udb mcp serve --transport streamable-http --host 127.0.0.1 --port 8090</pre>
+    </section>
+  </div>
+
+  <!-- ══ TAB 3: INTERACTIVE PLAYGROUND ═════════════════════════════════ -->
+  <div id="mcp-tab-playground" class="{% if initial_tab != 'playground' %}is-hidden{% endif %}">
+    <div class="swap-section-head">
+      <h2>Interactive MCP Tool Playground</h2>
+      <p>Execute any exposed MCP tool directly against your live connected databases and inspect the exact JSON response and latency.</p>
+    </div>
+
+    <div class="mcp-playground-grid">
+      <section class="card">
+        <label class="field" style="margin-top:0;">Tool
+          <select id="mcp-pg-tool">
+            {% for tool in mcp.tools %}
+            <option value="{{ tool.name }}">{{ tool.name }} — {{ tool.category }}</option>
+            {% endfor %}
+          </select>
+        </label>
+        <label class="field">Target Database (auto-fills <code>source_id</code>)
+          <select id="mcp-pg-source">
+            <option value="">(select database)</option>
+            {% for s in nav_sources %}
+            <option value="{{ s.id }}" {% if s.id == default_source_id %}selected{% endif %}>{{ s.name }} ({{ s.provider }}) — {{ s.id }}</option>
+            {% endfor %}
+          </select>
+        </label>
+        <div id="mcp-pg-desc" class="muted" style="font-size:11.5px;margin:8px 0;"></div>
+        <label class="field">Arguments (JSON)
+          <textarea id="mcp-pg-args" rows="9" class="mono" style="width:100%;resize:vertical;">{}</textarea>
+        </label>
+        <div style="display:flex;gap:8px;align-items:center;margin-top:12px;">
+          <button type="button" class="btn btn-primary" id="mcp-pg-run"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="5 3 19 12 5 21 5 3"/></svg> Run Tool</button>
+          <button type="button" class="btn" id="mcp-pg-reset"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><polyline points="3 3 3 8 8 8"/></svg> Reset Example</button>
+          <span id="mcp-pg-meta" class="muted mono" style="margin-left:auto;font-size:11px;"></span>
+        </div>
+      </section>
+
+      <section class="card">
+        <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;">
+          <h3 class="section-title" style="margin:0;">Tool Output</h3>
+          <button type="button" class="btn btn-sm" id="mcp-pg-copy">Copy JSON</button>
+        </div>
+        <pre class="mcp-playground-out" id="mcp-pg-output">Select a tool and click "Run Tool" to test it live.</pre>
+      </section>
+    </div>
+  </div>
+
+  <!-- ══ TAB 4: RESOURCES & PROMPTS ════════════════════════════════════ -->
+  <div id="mcp-tab-resources" class="{% if initial_tab != 'resources' %}is-hidden{% endif %}">
+    <div class="grid-2">
+      <section class="card">
+        <h2 class="section-title">MCP Resources <span class="badge badge-info">{{ mcp.resources|length }}</span></h2>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>URI</th><th>Name</th><th>Description</th></tr></thead>
+            <tbody>
+              {% for r in mcp.resources %}
+              <tr>
+                <td class="mono cyan">{{ r.uri }}</td>
+                <td><strong>{{ r.name }}</strong></td>
+                <td class="secondary">{{ r.description }}</td>
+              </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2 class="section-title">MCP Prompts <span class="badge badge-approved">{{ mcp.prompts|length }}</span></h2>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Prompt</th><th>Arguments</th><th>Description</th></tr></thead>
+            <tbody>
+              {% for p in mcp.prompts %}
+              <tr>
+                <td class="mono" style="color:var(--accent);">{{ p.name }}</td>
+                <td class="mono muted">{% for a in p.arguments %}{{ a.name }}{% if a.required %}*{% endif %}{% if not forloop.last %}, {% endif %}{% endfor %}</td>
+                <td class="secondary">{{ p.description }}</td>
+              </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </div>
+  </div>
+
+  <!-- ══ TAB 5: RECENT CALLS AUDIT ═════════════════════════════════════ -->
+  <div id="mcp-tab-logs" class="{% if initial_tab != 'logs' %}is-hidden{% endif %}">
+    <section class="card">
+      <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;">
+        <div>
+          <h2 class="section-title" style="margin:0;">Recent MCP Calls</h2>
+          <span class="muted" style="font-size:11.5px;">Tracks the latest 50 tool invocations from external MCP clients and the Playground (no secrets stored).</span>
+        </div>
+        <a class="btn btn-sm" href="/mcp/?tab=logs">Refresh</a>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Time</th><th>Tool</th><th>Transport</th><th>Args</th><th>Latency</th><th>Status</th></tr></thead>
+          <tbody>
+            {% for call in mcp.recent_calls %}
+            <tr>
+              <td class="mono muted">{{ call.timestamp|slice:":19" }}</td>
+              <td class="mono" style="color:var(--accent);">{{ call.tool_name }}</td>
+              <td><span class="badge">{{ call.transport }}</span></td>
+              <td class="mono secondary" style="max-width:300px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="{{ call.args_summary }}">{{ call.args_summary }}</td>
+              <td class="mono muted">{{ call.duration_ms }} ms</td>
+              <td>
+                {% if call.ok %}
+                <span class="badge badge-approved">OK</span>
+                {% else %}
+                <span class="badge badge-rejected" title="{{ call.error }}">Error</span>
+                {% endif %}
+              </td>
+            </tr>
+            {% empty %}
+            <tr><td colspan="6" class="muted">No MCP calls recorded yet. Try a tool in the Playground or connect an external client.</td></tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  </div>
+</div>
+
+{{ mcp_tools_data|json_script:"mcp-tools-data" }}
+<script>
+(function () {
+  const tools = JSON.parse(document.getElementById("mcp-tools-data").textContent || "[]");
+  const toolMap = Object.fromEntries(tools.map((t) => [t.name, t]));
+  const tabs = ["tools", "connect", "playground", "resources", "logs"];
+
+  function activateTab(name) {
+    tabs.forEach((t) => {
+      document.getElementById("mcp-tab-" + t).classList.toggle("is-hidden", t !== name);
+      document.querySelectorAll(`[data-mcp-tab="${t}"]`).forEach((b) => b.classList.toggle("active", t === name));
+    });
+  }
+
+  document.querySelectorAll("[data-mcp-tab]").forEach((btn) => {
+    btn.addEventListener("click", () => activateTab(btn.dataset.mcpTab));
+  });
+  document.querySelectorAll("[data-jump-tab]").forEach((btn) => {
+    btn.addEventListener("click", () => activateTab(btn.dataset.jumpTab));
+  });
+
+  // Category filter on Tools tab
+  document.querySelectorAll("[data-cat-filter]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const cat = btn.dataset.catFilter;
+      document.querySelectorAll("[data-cat-filter]").forEach((b) => b.classList.toggle("btn-primary", b === btn));
+      document.querySelectorAll("#mcp-tools-grid .mcp-tool-card").forEach((card) => {
+        card.classList.toggle("is-hidden", cat !== "all" && card.dataset.category !== cat);
+      });
+    });
+  });
+
+  // Copy helpers (preserves button icons when restoring label)
+  async function copyText(text, btn) {
+    const labelEl = btn.querySelector("span");
+    const prevHtml = btn.innerHTML;
+    try {
+      await navigator.clipboard.writeText(text);
+      if (labelEl) {
+        const prevTxt = labelEl.textContent;
+        labelEl.textContent = "Copied!";
+        btn.classList.add("is-copied");
+        setTimeout(() => {
+          labelEl.textContent = prevTxt;
+          btn.classList.remove("is-copied");
+        }, 1400);
+      } else {
+        btn.textContent = "Copied!";
+        setTimeout(() => (btn.innerHTML = prevHtml), 1400);
+      }
+    } catch {
+      if (labelEl) {
+        const prevTxt = labelEl.textContent;
+        labelEl.textContent = "Failed";
+        setTimeout(() => (labelEl.textContent = prevTxt), 1400);
+      } else {
+        btn.textContent = "Copy failed";
+        setTimeout(() => (btn.innerHTML = prevHtml), 1400);
+      }
+    }
+  }
+  document.querySelectorAll("[data-mcp-copy]").forEach((btn) => {
+    btn.addEventListener("click", () => copyText(btn.dataset.mcpCopy, btn));
+  });
+  document.querySelectorAll("[data-mcp-copy-target]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const el = document.getElementById(btn.dataset.mcpCopyTarget);
+      if (el) copyText(el.textContent, btn);
+    });
+  });
+
+  // Playground
+  const pgTool = document.getElementById("mcp-pg-tool");
+  const pgSource = document.getElementById("mcp-pg-source");
+  const pgDesc = document.getElementById("mcp-pg-desc");
+  const pgArgs = document.getElementById("mcp-pg-args");
+  const pgOut = document.getElementById("mcp-pg-output");
+  const pgMeta = document.getElementById("mcp-pg-meta");
+  const pgRun = document.getElementById("mcp-pg-run");
+
+  function fillExample(toolName) {
+    const spec = toolMap[toolName];
+    if (!spec) return;
+    pgDesc.textContent = spec.description;
+    const sample = JSON.parse(JSON.stringify(spec.example_args || {}));
+    if ("source_id" in sample && pgSource.value) {
+      sample.source_id = pgSource.value;
+    }
+    pgArgs.value = JSON.stringify(sample, null, 2);
+  }
+
+  pgTool.addEventListener("change", () => fillExample(pgTool.value));
+  pgSource.addEventListener("change", () => {
+    try {
+      const parsed = JSON.parse(pgArgs.value || "{}");
+      const spec = toolMap[pgTool.value];
+      if (spec && spec.input_schema && spec.input_schema.properties && "source_id" in spec.input_schema.properties && pgSource.value) {
+        parsed.source_id = pgSource.value;
+        pgArgs.value = JSON.stringify(parsed, null, 2);
+      }
+    } catch {
+      fillExample(pgTool.value);
+    }
+  });
+  document.getElementById("mcp-pg-reset").addEventListener("click", () => fillExample(pgTool.value));
+  document.getElementById("mcp-pg-copy").addEventListener("click", (e) => copyText(pgOut.textContent, e.currentTarget));
+
+  document.querySelectorAll("[data-try-tool]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      pgTool.value = btn.dataset.tryTool;
+      fillExample(pgTool.value);
+      activateTab("playground");
+    });
+  });
+
+  function getCsrf() {
+    const m = document.cookie.match(/csrftoken=([^;]+)/);
+    return m ? decodeURIComponent(m[1]) : "";
+  }
+
+  pgRun.addEventListener("click", async () => {
+    let parsedArgs = {};
+    try {
+      parsedArgs = JSON.parse(pgArgs.value || "{}");
+    } catch (err) {
+      pgOut.textContent = "Invalid JSON arguments: " + err.message;
+      pgMeta.textContent = "JSON error";
+      return;
+    }
+    pgRun.disabled = true;
+    pgMeta.textContent = "Running...";
+    pgOut.textContent = "Executing " + pgTool.value + "...";
+    try {
+      const resp = await fetch("/api/mcp/call/", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-CSRFToken": getCsrf() },
+        body: JSON.stringify({ tool_name: pgTool.value, arguments: parsedArgs }),
+      });
+      const data = await resp.json();
+      pgMeta.textContent = (data.ok ? "OK" : "ERROR") + (data.duration_ms != null ? " · " + data.duration_ms + " ms" : "");
+      pgOut.textContent = JSON.stringify(data, null, 2);
+    } catch (err) {
+      pgMeta.textContent = "Network error";
+      pgOut.textContent = String(err);
+    } finally {
+      pgRun.disabled = false;
+    }
+  });
+
+  fillExample(pgTool.value);
+})();
+</script>
+{% endblock %}

@@ -1,0 +1,194 @@
+{% extends "dashboard/base.html" %}
+{% block content %}
+<div class="page-header">
+  <div class="page-title-row">
+    <span class="page-title-icon">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18M9 21V9"/></svg>
+    </span>
+    <div>
+      <h1 class="page-title">
+        {% if source %}{{ source.name|upper }} {% endif %}DB Explorer
+        {% if source %}<span class="badge badge-info">{{ source.provider|upper }}</span>{% endif %}
+      </h1>
+      <p class="page-subtitle mono">{% if source %}{{ source.database_name }} · {% endif %}snapshot {{ snapshot_id }} · {{ total }} objects discovered</p>
+    </div>
+  </div>
+  <div class="header-actions">
+    {% if nav_sources %}
+    <div class="db-switcher" title="Switch active database">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/><path d="M3 12c0 1.66 4 3 9 3s9-1.34 9-3"/></svg>
+      <span class="db-switcher-lbl">DB</span>
+      <select aria-label="Switch database" onchange="if(this.value) window.location.href=this.value;">
+        {% for s in nav_sources %}
+        <option value="{% if s.active_snapshot_id %}/snapshots/{{ s.active_snapshot_id }}/catalog/{% else %}/sources/{{ s.id }}/{% endif %}"
+          {% if source and s.id == source.id %}selected{% endif %}>
+          {{ s.name|upper }} ({{ s.provider }}){% if not s.active_snapshot_id %} — unscanned{% endif %}
+        </option>
+        {% endfor %}
+      </select>
+    </div>
+    {% endif %}
+    {% if source %}
+    <a class="btn" href="/sources/{{ source.id }}/"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 6h16M4 12h16M4 18h10"/></svg> Overview</a>
+    {% endif %}
+    <a class="btn" href="/snapshots/{{ snapshot_id }}/graph/"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="12" cy="18" r="2.5"/><path d="M8.5 6h7M7.2 8.2l3.6 7.6M16.8 8.2l-3.6 7.6"/></svg> FK Graph</a>
+    <a class="btn" href="/review/"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg> Review Queue</a>
+  </div>
+</div>
+
+<!-- Three-column DB Explorer (ui-design-spec.md) -->
+<div class="explorer-layout">
+  <!-- Left: Filterable Tables List -->
+  <section class="explorer-pane">
+    <div class="explorer-pane-head">
+      <span>Tables &amp; Views</span>
+      <span class="badge badge-info">{{ objects|length }}</span>
+    </div>
+    <div class="explorer-pane-body">
+      <input id="explorer-table-filter" type="search" placeholder="Filter tables…" style="margin:0 0 8px;">
+      {% for obj in objects %}
+      <a class="table-list-item {% if selected_obj and obj.name == selected_obj.name %}active{% endif %}"
+         href="/snapshots/{{ snapshot_id }}/catalog/?table={{ obj.name }}">
+        <span style="display:inline-flex;align-items:center;gap:6px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
+          {% if obj.object_type == 'view' %}
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" style="color:var(--warning);flex-shrink:0;"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
+          {% else %}
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" style="color:var(--accent);flex-shrink:0;"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18M9 21V9"/></svg>
+          {% endif %}
+          <span style="overflow:hidden;text-overflow:ellipsis;">{{ obj.name }}</span>
+        </span>
+        <span class="muted" style="font-size:10.5px;">{% if obj.object_type == 'view' %}V{% else %}{{ obj.columns|length }}{% endif %}</span>
+      </a>
+      {% empty %}
+      <div class="muted">No objects found.</div>
+      {% endfor %}
+    </div>
+  </section>
+
+  <!-- Center: Selected Table Schema / Constraints / Indexes -->
+  <section class="explorer-pane">
+    {% if selected_obj %}
+    <div class="explorer-pane-head">
+      <div>
+        <span class="mono">{{ selected_obj.schema_name }}.{{ selected_obj.name }}</span>
+        <span class="badge" style="margin-left:6px;">{{ selected_obj.object_type }}</span>
+      </div>
+      <div class="tabs" data-tab-group="exp">
+        <button type="button" class="tab-btn active" data-tab-target="schema">Schema</button>
+        <button type="button" class="tab-btn" data-tab-target="constraints">Constraints</button>
+        <button type="button" class="tab-btn" data-tab-target="indexes">Indexes</button>
+      </div>
+    </div>
+    <div class="explorer-pane-body">
+      <div class="tab-panel active" data-tab-pane-group="exp" data-tab-pane="schema" style="margin-top:0;">
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>#</th><th>Column</th><th>Type</th><th>Null</th><th>Key</th><th>Meaning</th></tr></thead>
+            <tbody>
+              {% for col in selected_obj.columns %}
+              <tr>
+                <td class="muted">{{ col.ordinal_position }}</td>
+                <td class="mono">{{ col.name }}</td>
+                <td class="mono cyan">{{ col.data_type }}</td>
+                <td class="muted">{% if col.nullable %}YES{% else %}NO{% endif %}</td>
+                <td>{% if col.is_primary_key %}<span class="badge badge-info">PK</span>{% endif %}</td>
+                <td>
+                  {% if col.approved_concept %}
+                  <span class="badge badge-approved">{{ col.approved_concept }}</span>
+                  {% elif col.mapping_status == 'needs_review' %}
+                  <span class="badge badge-needs_review">needs review</span>
+                  {% else %}
+                  <span class="muted">-</span>
+                  {% endif %}
+                </td>
+              </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="tab-panel" data-tab-pane-group="exp" data-tab-pane="constraints" style="margin-top:0;">
+        <table>
+          <thead><tr><th>Type</th><th>Columns</th><th>Reference</th></tr></thead>
+          <tbody>
+            {% for con in selected_obj.constraints %}
+            <tr>
+              <td><span class="badge">{{ con.constraint_type }}</span></td>
+              <td class="mono">{{ con.columns|join:", "|default:"-" }}</td>
+              <td class="mono cyan">{% if con.referred_table %}{{ con.referred_table }}({{ con.referred_columns|join:", " }}){% elif con.check_expr %}{{ con.check_expr }}{% else %}-{% endif %}</td>
+            </tr>
+            {% empty %}
+            <tr><td colspan="3" class="muted">No constraints on this object.</td></tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+
+      <div class="tab-panel" data-tab-pane-group="exp" data-tab-pane="indexes" style="margin-top:0;">
+        <table>
+          <thead><tr><th>Name</th><th>Columns</th><th>Unique</th></tr></thead>
+          <tbody>
+            {% for ix in selected_obj.indexes %}
+            <tr>
+              <td class="mono">{{ ix.name }}</td>
+              <td class="mono">{{ ix.columns|join:", " }}</td>
+              <td>{% if ix.unique %}<span class="badge badge-info">UNIQUE</span>{% else %}<span class="muted">NO</span>{% endif %}</td>
+            </tr>
+            {% empty %}
+            <tr><td colspan="3" class="muted">No indexes on this object.</td></tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+    {% else %}
+    <div class="explorer-pane-body muted">Select a table from the left panel to inspect its structure.</div>
+    {% endif %}
+  </section>
+
+  <!-- Right: Semantic Mappings & FK Relationships Inspector -->
+  <section class="explorer-pane explorer-inspector">
+    <div class="explorer-pane-head">
+      <span>Semantic Inspector</span>
+      <span class="badge">{{ selected_mappings|length }}</span>
+    </div>
+    <div class="explorer-pane-body">
+      {% if selected_mappings %}
+        {% for m in selected_mappings %}
+        <div class="trace-card" style="padding:10px;">
+          <div class="trace-head" style="margin-bottom:4px;">
+            <strong class="mono">{{ m.column_name }}</strong>
+            <span class="badge badge-{{ m.status }}">{{ m.status }}</span>
+          </div>
+          <div class="secondary">{{ m.concept_name }} <span class="muted">({{ m.confidence|floatformat:2 }})</span></div>
+          <ul class="ev-list">
+            {% for ev in m.evidence %}
+            <li><span class="mono">{{ ev.rule_name }}</span> ({{ ev.weight }})</li>
+            {% endfor %}
+          </ul>
+          {% if m.status != 'approved' %}
+          <form method="post" action="/review/{{ m.id }}/decide/" class="inline-form">
+            {% csrf_token %}
+            <input type="hidden" name="action" value="approve">
+            <button type="submit" class="btn btn-success btn-sm" style="margin-top:6px;">Approve</button>
+          </form>
+          {% endif %}
+        </div>
+        {% endfor %}
+      {% else %}
+        <p class="muted" style="margin-top:0;">No Reference Model mappings for this table yet.</p>
+      {% endif %}
+
+      <div class="nav-group-label" style="padding:8px 0 4px;">Joined Tables</div>
+      {% for e in selected_edges %}
+      <div class="mono muted" style="font-size:11.5px;margin-bottom:4px;">
+        {{ e.from_node }} → <span class="cyan">{{ e.to_node }}</span>
+      </div>
+      {% empty %}
+      <div class="muted" style="font-size:11.5px;">No declared FK links.</div>
+      {% endfor %}
+    </div>
+  </section>
+</div>
+{% endblock %}

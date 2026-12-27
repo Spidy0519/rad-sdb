@@ -1,0 +1,46 @@
+{% extends "dashboard/base.html" %}
+{% block content %}
+<div class="page-header">
+  <div class="page-title-row">
+    <span class="page-title-icon">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+    </span>
+    <div>
+      <h1 class="page-title">Scan Runs</h1>
+      <p class="page-subtitle">Trace-style audit log of metadata discovery runs and atomic snapshot activations.</p>
+    </div>
+  </div>
+</div>
+
+{% for r in runs %}
+<article class="trace-card">
+  <div class="trace-head">
+    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" style="color:var(--accent);"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/></svg>
+      <strong class="upper">{{ r.source_name }}</strong>
+      <span class="mono muted">{{ r.id }}</span>
+    </div>
+    <span class="badge badge-{{ r.status }}">{{ r.status }}</span>
+  </div>
+  <div class="trace-meta-grid">
+    <div><div class="trace-lbl">Trigger</div><div>{{ r.trigger }}</div></div>
+    <div><div class="trace-lbl">Snapshot</div><div class="mono cyan">{% if r.snapshot_id %}<a href="/snapshots/{{ r.snapshot_id }}/catalog/">{{ r.snapshot_id|slice:":18" }}…</a>{% else %}-{% endif %}</div></div>
+    <div><div class="trace-lbl">Started</div><div class="mono muted">{{ r.started_at|default:"-"|slice:":19" }}</div></div>
+    <div><div class="trace-lbl">Finished</div><div class="mono muted">{{ r.finished_at|default:"-"|slice:":19" }}</div></div>
+  </div>
+  {% if r.error_message %}
+  <div class="code-panel" style="margin-top:8px;">
+    <pre style="color:var(--danger);padding:8px 10px;">{{ r.error_message }}</pre>
+  </div>
+  {% endif %}
+</article>
+{% empty %}
+<div class="card">
+  <div class="empty-state">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+    <div class="empty-state-title">No scan runs yet</div>
+    <div class="empty-state-sub">Open a connected database and click Scan Now to discover its schema and create your first snapshot.</div>
+  </div>
+</div>
+{% endfor %}
+{% endblock %}

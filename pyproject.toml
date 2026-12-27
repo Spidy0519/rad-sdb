@@ -1,0 +1,94 @@
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[project]
+name = "rad-sdb"
+version = "0.1.0"
+description = "RAD-SDB (Universal Database Intelligence Platform) — deterministic schema discovery, immutable metadata catalog, Reference Model semantics, API, SDK, CLI, MCP server, and dashboard."
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+authors = [
+    { name = "UDIP Contributors" },
+]
+dependencies = [
+    "pydantic>=2.7,<3",
+    "pydantic-settings>=2.3,<3",
+    "sqlalchemy>=2.0.30,<2.1",
+    "alembic>=1.13,<2",
+    "pyyaml>=6.0,<7",
+    "structlog>=24.1",
+    "cryptography>=42.0",
+    "fastapi>=0.115",
+    "uvicorn>=0.30",
+    "httpx>=0.27",
+    "typer>=0.12",
+    "rich>=13.7",
+    "django>=5.1,<5.2",
+    "sqlglot>=25.0",
+]
+
+[project.optional-dependencies]
+mysql = ["pymysql>=1.1"]
+postgres = ["psycopg[binary]>=3.2"]
+mssql = ["pyodbc>=5.1"]
+snowflake = ["snowflake-connector-python>=3.12"]
+databricks = ["databricks-sql-connector>=3.4"]
+keyring = ["keyring>=25.0"]
+mcp = ["mcp>=1.9,<2"]
+# Compatibility aliases (already included in base dependencies so plain `pip install rad-sdb` works)
+api = []
+cli = []
+sdk = []
+dashboard = []
+agent = []
+dev = [
+    "pytest>=8.3",
+    "pytest-asyncio>=0.24",
+    "ruff>=0.6",
+    "mypy>=1.11",
+    "types-pyyaml>=6.0",
+]
+all = [
+    "rad-sdb[mysql,postgres,mssql,snowflake,databricks,keyring,mcp]",
+]
+
+[project.scripts]
+rad = "rad_sdb.apps.cli.main:app"
+rad-mcp = "rad_sdb.apps.mcp.__main__:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/rad_sdb"]
+artifacts = [
+    "src/rad_sdb/apps/dashboard/templates/**",
+    "src/rad_sdb/apps/dashboard/static/**",
+    "src/rad_sdb/storage/alembic/**",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src", "."]
+asyncio_default_fixture_loop_scope = "function"
+addopts = "-ra --strict-markers"
+markers = [
+    "mysql: live MySQL integration test (requires UDB_TEST_MYSQL_DSN)",
+    "postgres: live PostgreSQL integration test (requires UDB_TEST_POSTGRES_DSN)",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+ignore = ["E501"]
+
+[tool.mypy]
+python_version = "3.11"
+strict = false
+warn_unused_ignores = true
+ignore_missing_imports = true
+mypy_path = "src"
+packages = ["rad_sdb"]

@@ -1,0 +1,66 @@
+{% extends "dashboard/base.html" %}
+{% block content %}
+<div class="page-header">
+  <div class="page-title-row">
+    <span class="page-title-icon">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
+    </span>
+    <div>
+      <h1 class="page-title">Semantic Review Queue</h1>
+      <p class="page-subtitle">Suggestions remain uncertain until approved with evidence and audit trail.</p>
+    </div>
+  </div>
+  <div class="header-actions">
+    <div class="tabs">
+      <a class="tab-btn {% if not status_filter %}active{% endif %}" href="/review/">All ({{ counts.all }})</a>
+      <a class="tab-btn {% if status_filter == 'needs_review' %}active{% endif %}" href="/review/?status=needs_review">Needs Review ({{ counts.needs_review }})</a>
+      <a class="tab-btn {% if status_filter == 'approved' %}active{% endif %}" href="/review/?status=approved">Approved ({{ counts.approved }})</a>
+      <a class="tab-btn {% if status_filter == 'rejected' %}active{% endif %}" href="/review/?status=rejected">Rejected ({{ counts.rejected }})</a>
+      <a class="tab-btn {% if status_filter == 'stale' %}active{% endif %}" href="/review/?status=stale">Stale ({{ counts.stale }})</a>
+    </div>
+  </div>
+</div>
+
+<section class="card">
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Column</th><th>Proposed Concept</th><th>Score</th><th>Status &amp; Evidence</th><th>Decision</th></tr></thead>
+      <tbody>
+        {% for item in items %}
+        <tr>
+          <td class="mono">{{ item.object_name }}.{{ item.column_name }}</td>
+          <td>
+            <strong>{{ item.concept_name }}</strong>
+            <div class="mono muted">{{ item.concept_id }}</div>
+          </td>
+          <td class="mono">{{ item.confidence|floatformat:2 }}</td>
+          <td>
+            <span class="badge badge-{{ item.status }}">{{ item.status }}</span>
+            {% if item.review_reason %}<div class="muted" style="font-size:11.5px;margin-top:3px;">{{ item.review_reason }}</div>{% endif %}
+            <ul class="ev-list">
+              {% for ev in item.evidence %}
+              <li><span class="mono cyan">{{ ev.rule_name }}</span> ({{ ev.weight }}): {{ ev.detail }}</li>
+              {% endfor %}
+            </ul>
+          </td>
+          <td style="white-space:nowrap;">
+            <form method="post" action="/review/{{ item.id }}/decide/" class="inline-form">
+              {% csrf_token %}
+              <input type="hidden" name="action" value="approve">
+              <button class="btn btn-success btn-sm" type="submit"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="20 6 9 17 4 12"/></svg> Approve</button>
+            </form>
+            <form method="post" action="/review/{{ item.id }}/decide/" class="inline-form">
+              {% csrf_token %}
+              <input type="hidden" name="action" value="reject">
+              <button class="btn btn-danger btn-sm" type="submit"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg> Reject</button>
+            </form>
+          </td>
+        </tr>
+        {% empty %}
+        <tr><td colspan="5" class="muted">No mapping candidates match this filter.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+{% endblock %}

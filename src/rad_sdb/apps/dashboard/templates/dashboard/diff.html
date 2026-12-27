@@ -1,0 +1,87 @@
+{% extends "dashboard/base.html" %}
+{% block content %}
+<div class="page-header">
+  <div class="page-title-row">
+    <span class="page-title-icon">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 3v18M5 8h5M5 12h3M14 8h5M16 12h3M5 16h5M14 16h5"/></svg>
+    </span>
+    <div>
+      <h1 class="page-title">Schema Diff</h1>
+      <p class="page-subtitle">Compare immutable snapshots of <span class="mono">{{ source.name|upper }}</span> and inspect uncertain rename candidates.</p>
+    </div>
+  </div>
+</div>
+
+<section class="card">
+  <form method="get" class="grid-2" style="align-items:end;">
+    <label class="field" style="margin-top:0;">Base Snapshot
+      <select name="base">
+        {% for s in snapshots %}<option value="{{ s.id }}" {% if s.id == base_id %}selected{% endif %}>v{{ s.version_number }} ({{ s.status }}) · {{ s.id|slice:":14" }}</option>{% endfor %}
+      </select>
+    </label>
+    <label class="field" style="margin-top:0;">Target Snapshot
+      <select name="target">
+        {% for s in snapshots %}<option value="{{ s.id }}" {% if s.id == target_id %}selected{% endif %}>v{{ s.version_number }} ({{ s.status }}) · {{ s.id|slice:":14" }}</option>{% endfor %}
+      </select>
+    </label>
+    <div><button class="btn btn-primary" type="submit"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M6 21V9a9 9 0 0 0 9 9"/></svg> Compare Snapshots</button></div>
+  </form>
+</section>
+
+{% if diff %}
+<section class="card">
+  <h2 class="section-title">Structural Changes <span class="badge">{{ diff.object_changes|length }}</span></h2>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Object</th><th>Status</th><th>Column Deltas</th></tr></thead>
+      <tbody>
+        {% for oc in diff.object_changes %}
+        <tr>
+          <td class="mono">{{ oc.schema_name }}.{{ oc.object_name }}</td>
+          <td><span class="badge badge-{{ oc.change_type }}">{{ oc.change_type }}</span></td>
+          <td>
+            {% for cc in oc.column_changes %}
+            <div style="margin-bottom:3px;">
+              <span class="badge badge-{{ cc.change_type }}">{{ cc.change_type }}</span>
+              <span class="mono">{{ cc.column_name }}</span>
+              {% for d in cc.deltas %}<span class="muted"> ({{ d.field }}: {{ d.old_value }} → {{ d.new_value }})</span>{% endfor %}
+            </div>
+            {% empty %}-{% endfor %}
+          </td>
+        </tr>
+        {% empty %}
+        <tr><td colspan="3" class="muted">No structural differences between these snapshots.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+
+  {% if diff.rename_candidates %}
+  <h2 class="section-title" style="margin-top:16px;">Possible Rename Candidates <span class="badge badge-uncertain">uncertain</span></h2>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Entity</th><th>Old → New</th><th>Score</th><th>Reasons</th></tr></thead>
+      <tbody>
+        {% for rc in diff.rename_candidates %}
+        <tr>
+          <td>{{ rc.entity_type }}</td>
+          <td class="mono">{{ rc.old_name }} → {{ rc.new_name }}</td>
+          <td>{{ rc.score }}</td>
+          <td class="muted">{{ rc.reasons|join:", " }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% endif %}
+</section>
+{% else %}
+<div class="card">
+  <div class="empty-state">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M12 3v18M5 8h5M14 8h5M5 16h5M14 16h5"/></svg>
+    <div class="empty-state-title">Need two snapshots to compare</div>
+    <div class="empty-state-sub">Run another scan after a schema change to inspect added, removed, and renamed columns here.</div>
+  </div>
+</div>
+{% endif %}
+{% endblock %}

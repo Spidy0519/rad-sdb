@@ -1,0 +1,62 @@
+{% extends "dashboard/base.html" %}
+{% block content %}
+<div class="page-header">
+  <div class="page-title-row">
+    <span class="page-title-icon">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5M2 12l10 5 10-5"/></svg>
+    </span>
+    <div>
+      <h1 class="page-title">Reference Models</h1>
+      <p class="page-subtitle">Import versioned YAML/JSON business ontologies with scoped disambiguation rules.</p>
+    </div>
+  </div>
+</div>
+
+{% if msg %}<div class="notice">{{ msg }}</div>{% endif %}
+
+<div class="grid-2">
+  <section class="card">
+    <h2 class="section-title"><span class="section-title-left"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg> Import Model Version</span></h2>
+    <form method="post">
+      {% csrf_token %}
+      <label class="field">Format
+        <select name="format"><option value="yaml">YAML</option><option value="json">JSON</option></select>
+      </label>
+      <label class="field">Document Content
+        <textarea class="mono" name="content" rows="13" required placeholder="model_id: business-core&#10;version: '1.0.0'&#10;domain: operations&#10;concepts: []"></textarea>
+      </label>
+      <div style="margin-top:10px;">
+        <button class="btn btn-primary" type="submit"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><polyline points="20 6 9 17 4 12"/></svg> Import Model Version</button>
+      </div>
+    </form>
+  </section>
+
+  <section class="card">
+    <h2 class="section-title"><span class="section-title-left"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg> Imported Versions</span> <span class="badge badge-info">{{ models|length }}</span></h2>
+    {% for m in models %}
+    <div class="trace-card">
+      <div class="trace-head">
+        <div><strong class="mono">{{ m.model_id }}</strong> <span class="badge badge-info">v{{ m.version }}</span></div>
+        <span class="badge">{{ m.domain }}</span>
+      </div>
+      {% if m.description %}<div class="secondary" style="font-size:12px;margin-bottom:6px;">{{ m.description }}</div>{% endif %}
+      <div class="trace-meta-grid">
+        <div><div class="trace-lbl">Concepts</div><div>{{ m.concepts|length }}</div></div>
+        <div><div class="trace-lbl">Hash</div><div class="mono muted">{{ m.content_hash|slice:":12" }}</div></div>
+      </div>
+      <div style="margin-top:8px;display:flex;flex-wrap:wrap;gap:5px;">
+        {% for c in m.concepts %}
+        <span class="badge">{{ c.id }}</span>
+        {% endfor %}
+      </div>
+    </div>
+    {% empty %}
+    <div class="empty-state">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5M2 12l10 5 10-5"/></svg>
+      <div class="empty-state-title">No Reference Models yet</div>
+      <div class="empty-state-sub">Paste a YAML or JSON ontology document on the left to map business concepts to database columns.</div>
+    </div>
+    {% endfor %}
+  </section>
+</div>
+{% endblock %}

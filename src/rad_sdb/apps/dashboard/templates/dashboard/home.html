@@ -1,0 +1,411 @@
+{% extends "dashboard/base.html" %}
+{% block content %}
+<div class="swap-wrap">
+  <!-- Top Pill Segmented Tabs: Connection | Store (matching AI-API Swap UI) -->
+  <div class="swap-top-tabs">
+    <button type="button" class="swap-top-tab {% if initial_tab == 'connection' %}active{% endif %}" data-db-top-tab="connection">
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/></svg>
+      <span>Connection</span>
+    </button>
+    <button type="button" class="swap-top-tab {% if initial_tab != 'connection' %}active{% endif %}" data-db-top-tab="store">
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/><path d="M3 12c0 1.66 4 3 9 3s9-1.34 9-3"/></svg>
+      <span>Store ({{ sources|length }})</span>
+    </button>
+  </div>
+
+  {% if msg %}<div class="notice">{{ msg }}</div>{% endif %}
+
+  <!-- Active Database Connection Header -->
+  <div class="swap-active-header">
+    <div>
+      <div class="swap-active-title">Active Database Connection</div>
+      <div class="swap-active-sub">
+        {% if nav_active_source %}
+          {{ nav_active_source.name|upper }} &middot; {{ nav_active_source.provider }} &middot;
+          {% if nav_active_source.drift_status == "unreachable" %}unreachable
+          {% elif nav_active_source.read_only_verified %}read-only verified
+          {% elif nav_active_source.active_snapshot_id or nav_active_source.drift_status == "synced" %}connected (read/write DB user)
+          {% else %}not tested{% endif %}
+          {% if nav_active_source.active_snapshot_id %} &middot; {{ nav_active_source.active_snapshot_id|slice:":16" }}…{% endif %}
+        {% else %}
+          No active database connected yet.
+        {% endif %}
+      </div>
+    </div>
+    <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+      <a class="btn btn-sm" href="/"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg> Refresh</a>
+      {% if nav_active_source %}
+      <a class="btn btn-sm btn-primary" href="/sources/{{ nav_active_source.id }}/" data-connect-name="{{ nav_active_source.name }}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M5 12h14M13 6l6 6-6 6"/></svg> Open Workspace</a>
+      {% endif %}
+    </div>
+  </div>
+
+  <!-- ══ CONNECTION TAB (2-Step Wizard: Provider -> Configure) ══════════ -->
+  <div id="db-tab-connection" class="{% if initial_tab != 'connection' %}is-hidden{% endif %}">
+    <div class="swap-stepper">
+      <button type="button" class="swap-step active" id="db-stepper-1">
+        <span class="swap-step-circle">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/></svg>
+        </span>
+        <span>Provider</span>
+      </button>
+      <div class="swap-step-line" id="db-stepper-line"></div>
+      <button type="button" class="swap-step" id="db-stepper-2">
+        <span class="swap-step-circle">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+        </span>
+        <span>Configure</span>
+      </button>
+    </div>
+
+    <!-- STEP 1: Choose a database provider -->
+    <div id="db-step-1">
+      <div class="swap-section-head">
+        <h2>Choose a database</h2>
+        <p>Select a source database to discover deterministically in read-only mode. All metadata is stored directly inside the same connected database (<code>_udb_*</code> tables / <code>udb_meta</code> schema) — never locally.</p>
+      </div>
+
+      <div class="swap-provider-grid">
+        <button type="button" class="swap-card swap-brand-sqlite selected" data-pick-db="sqlite">
+          <div class="swap-card-logo">
+            <img class="brand-ico" src="/static/dashboard/icons/sqlite.svg" alt="SQLite" width="26" height="26">
+          </div>
+          <div class="swap-card-text">
+            <div class="swap-card-name">SQLite</div>
+            <div class="swap-card-desc">Local file, zero setup</div>
+            <span class="swap-local-pill">Local</span>
+          </div>
+          <span class="swap-card-check"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"/></svg></span>
+        </button>
+
+        <button type="button" class="swap-card swap-brand-postgres" data-pick-db="postgres">
+          <div class="swap-card-logo">
+            <img class="brand-ico" src="/static/dashboard/icons/postgres.svg" alt="PostgreSQL" width="26" height="26">
+          </div>
+          <div class="swap-card-text">
+            <div class="swap-card-name">PostgreSQL</div>
+            <div class="swap-card-desc">Multi-schema &amp; matviews</div>
+          </div>
+          <span class="swap-card-check"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"/></svg></span>
+        </button>
+
+        <button type="button" class="swap-card swap-brand-mysql" data-pick-db="mysql">
+          <div class="swap-card-logo">
+            <img class="brand-ico" src="/static/dashboard/icons/mysql.svg" alt="MySQL" width="26" height="26">
+          </div>
+          <div class="swap-card-text">
+            <div class="swap-card-name">MySQL</div>
+            <div class="swap-card-desc">MySQL 8.x &amp; MariaDB</div>
+          </div>
+          <span class="swap-card-check"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"/></svg></span>
+        </button>
+
+        <button type="button" class="swap-card swap-brand-mssql" data-pick-db="mssql">
+          <div class="swap-card-logo">
+            <img class="brand-ico" src="/static/dashboard/icons/mssql.svg" alt="SQL Server" width="26" height="26">
+          </div>
+          <div class="swap-card-text">
+            <div class="swap-card-name">SQL Server</div>
+            <div class="swap-card-desc">MSSQL / Azure SQL</div>
+          </div>
+          <span class="swap-card-check"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"/></svg></span>
+        </button>
+
+        <button type="button" class="swap-card swap-brand-snowflake" data-pick-db="snowflake">
+          <div class="swap-card-logo">
+            <img class="brand-ico" src="/static/dashboard/icons/snowflake.svg" alt="Snowflake" width="25" height="25">
+          </div>
+          <div class="swap-card-text">
+            <div class="swap-card-name">Snowflake</div>
+            <div class="swap-card-desc">Key-pair or OAuth (read-only)</div>
+          </div>
+          <span class="swap-card-check"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"/></svg></span>
+        </button>
+
+        <button type="button" class="swap-card swap-brand-databricks" data-pick-db="databricks">
+          <div class="swap-card-logo">
+            <img class="brand-ico" src="/static/dashboard/icons/databricks.svg" alt="Databricks" width="25" height="25">
+          </div>
+          <div class="swap-card-text">
+            <div class="swap-card-name">Databricks</div>
+            <div class="swap-card-desc">SQL Warehouse &amp; Unity Catalog</div>
+          </div>
+          <span class="swap-card-check"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"/></svg></span>
+        </button>
+      </div>
+
+      <button type="button" class="swap-cta-btn" id="db-btn-continue">
+        Continue &rarr;
+      </button>
+    </div>
+
+    <!-- STEP 2: Configure Selected Database -->
+    <div id="db-step-2" style="display:none;">
+      <div class="swap-section-head">
+        <h2 id="db-cfg-heading">Configure SQLite</h2>
+        <p>Credentials are referenced via <code>SecretRef</code> URIs (<code>env://...</code>, <code>file://...</code>, <code>none://</code>) — never stored in plaintext.</p>
+      </div>
+
+      <form method="post" action="/sources/new/" class="swap-config-card">
+        {% csrf_token %}
+        <input type="hidden" name="provider" id="db-provider" value="sqlite">
+
+        <div class="grid-2">
+          <label class="field" style="margin-top:0;">Connection Name
+            <input name="name" required placeholder="my-database">
+          </label>
+          <label class="field" style="margin-top:0;" id="db-name-label">SQLite File Path
+            <input name="database_name" id="db-name-input" required placeholder="path/to/database.db">
+          </label>
+        </div>
+
+        <div id="db-network-fields" style="display:none;">
+          <div class="grid-2">
+            <label class="field">Host
+              <input name="host" id="db-host" placeholder="localhost">
+            </label>
+            <label class="field">Port
+              <input name="port" id="db-port" type="number" placeholder="5432">
+            </label>
+          </div>
+          <div class="grid-2">
+            <label class="field">Read-Only Username
+              <select id="db-user-select">
+                <option value="root" selected>root (local XAMPP / MariaDB)</option>
+                <option value="readonly_user">readonly_user (SELECT-only)</option>
+                <option value="udb_reader">udb_reader</option>
+                <option value="postgres">postgres</option>
+                <option value="__custom__">Custom username...</option>
+              </select>
+              <input name="username" id="db-user" value="root" placeholder="Enter custom username" style="display:none;margin-top:6px;">
+            </label>
+            <label class="field">Secret Reference
+              <input name="secret_ref_uri" id="db-secret-ref" value="none://" placeholder="none:// or env://DB_PASSWORD">
+              <span class="muted" style="display:block;font-size:10.5px;margin-top:3px;">Use <code>none://</code> for no password (local XAMPP / MySQL), or <code>env://VAR_NAME</code> if set.</span>
+            </label>
+          </div>
+        </div>
+
+        <div id="db-snowflake-fields" style="display:none;">
+          <div class="grid-2">
+            <label class="field">Account Identifier
+              <input name="account" id="sf-account" placeholder="xy12345.us-east-1">
+            </label>
+            <label class="field">Warehouse
+              <input name="warehouse" id="sf-warehouse" placeholder="COMPUTE_WH">
+            </label>
+          </div>
+          <div class="grid-2">
+            <label class="field">Role (Read-Only Recommended)
+              <input name="role" id="sf-role" placeholder="ANALYST_RO">
+            </label>
+            <label class="field">Auth Mode
+              <select name="auth_mode" id="sf-auth-mode">
+                <option value="key_pair" selected>Key-Pair (PEM)</option>
+                <option value="oauth">OAuth Token</option>
+              </select>
+            </label>
+          </div>
+          <label class="field">Private Key Path (for Key-Pair auth)
+            <input name="private_key_path" id="sf-key-path" placeholder="~/.ssh/snowflake_rsa_key.p8">
+            <span class="muted" style="display:block;font-size:10.5px;margin-top:3px;">Install driver with <code>pip install "rad-sdb[snowflake]"</code>. Catalog is cached locally in <code>~/.rad/catalogs/</code> (read-only warehouse).</span>
+          </label>
+        </div>
+
+        <div id="db-databricks-fields" style="display:none;">
+          <div class="grid-2">
+            <label class="field">HTTP Path
+              <input name="http_path" id="dbx-http-path" placeholder="/sql/1.0/warehouses/abc123def456">
+            </label>
+            <label class="field">Unity Catalog
+              <input name="catalog" id="dbx-catalog" placeholder="main">
+            </label>
+          </div>
+          <label class="field">Auth Mode
+            <select name="auth_mode" id="dbx-auth-mode">
+              <option value="token" selected>Personal Access Token (PAT)</option>
+              <option value="oauth">OAuth (U2M / M2M)</option>
+            </select>
+            <span class="muted" style="display:block;font-size:10.5px;margin-top:3px;">Install driver with <code>pip install "rad-sdb[databricks]"</code>. Catalog is cached locally in <code>~/.rad/catalogs/</code> (read-only warehouse).</span>
+          </label>
+        </div>
+
+        <div class="swap-cfg-actions">
+          <button type="button" class="btn" id="db-btn-back">&larr; Back</button>
+          <button type="submit" class="swap-cta-btn" style="width:auto;padding:0 24px;height:36px;">
+            Save Connection &rarr;
+          </button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ══ STORE TAB (Connected Databases Grid) ══════════════════════════ -->
+  <div id="db-tab-store" class="{% if initial_tab == 'connection' %}is-hidden{% endif %}">
+    <div class="swap-section-head">
+      <h2>Connected Databases</h2>
+      <p>Select a database to open its catalog workspace, scan snapshots, or review semantic mappings.</p>
+    </div>
+
+    {% if sources %}
+    <div class="db-grid">
+      {% for s in sources %}
+      <article class="db-card">
+        <div class="db-card-head">
+          <div class="db-card-title">
+            <img class="brand-ico-sm" src="/static/dashboard/icons/{{ s.provider }}.svg" alt="{{ s.provider }}" width="22" height="22">
+            <div>
+              <div class="db-card-name">{{ s.name }}</div>
+              <div class="db-card-provider">{{ s.provider|upper }}</div>
+            </div>
+          </div>
+          {% if s.drift_status == "unreachable" %}
+          <span class="badge badge-rejected" title="Cannot connect to this database. Ensure the server is running and credentials are valid.">Unreachable</span>
+          {% elif s.read_only_verified %}
+          <span class="badge badge-approved" title="Database account has SELECT-only grants verified.">RO Verified</span>
+          {% elif s.active_snapshot_id or s.drift_status == "synced" %}
+          <span class="badge badge-info" title="Connected and active. DB user has write privileges (e.g. root), which is allowed for local in-DB metadata (_udb_*). Scans and AI queries still run strictly read-only.">Connected · RW</span>
+          {% else %}
+          <span class="badge badge-stale" title="Connection not yet tested or scanned. Click Open and run Test Connection / Scan Now.">Not Tested</span>
+          {% endif %}
+        </div>
+        <div class="db-card-meta" title="{{ s.database_name }}">{{ s.database_name }}</div>
+        <div class="db-card-meta">
+          {% if s.active_snapshot_id %}Active: {{ s.active_snapshot_id|slice:":18" }}…{% else %}No snapshot yet — open &amp; scan{% endif %}
+        </div>
+        <div class="db-card-foot">
+          <a class="btn btn-primary btn-sm" href="/sources/{{ s.id }}/" data-connect-name="{{ s.name }}">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
+            Open
+          </a>
+          <form method="post" action="/sources/{{ s.id }}/delete/" class="inline-form" onsubmit="return confirm('Remove connection {{ s.name }} from metadata catalog?');">
+            {% csrf_token %}
+            <button type="submit" class="icon-btn danger" title="Delete connection">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6m3 0V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2"/></svg>
+            </button>
+          </form>
+        </div>
+      </article>
+      {% endfor %}
+    </div>
+    {% else %}
+    <div class="card">
+      <div class="empty-state">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/><path d="M3 12c0 1.66 4 3 9 3s9-1.34 9-3"/></svg>
+        <div class="empty-state-title">No databases connected yet</div>
+        <div class="empty-state-sub">Connect MySQL, PostgreSQL, SQL Server, or SQLite to discover metadata directly inside the database.</div>
+        <button type="button" class="btn btn-primary" id="db-empty-add" style="margin-top:6px;"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg> Add Connection</button>
+      </div>
+    </div>
+    {% endif %}
+  </div>
+</div>
+
+<script>
+(function () {
+  const meta = {
+    sqlite: { label: "SQLite", dbLabel: "SQLite File Path", placeholder: "path/to/database.db", net: false, hostPh: "", port: "", ref: "none://" },
+    postgres: { label: "PostgreSQL", dbLabel: "Database Name", placeholder: "analytics_db", net: true, hostPh: "localhost", port: "5432", ref: "env://PG_PASSWORD" },
+    mysql: { label: "MySQL", dbLabel: "Database Name", placeholder: "my_database", net: true, hostPh: "localhost", port: "3306", ref: "none://" },
+    mssql: { label: "SQL Server", dbLabel: "Database Name", placeholder: "master", net: true, hostPh: "localhost", port: "1433", ref: "env://MSSQL_PASSWORD" },
+    snowflake: { label: "Snowflake", dbLabel: "Database Name", placeholder: "ANALYTICS", net: true, hostPh: "xy12345.us-east-1", port: "", ref: "env://SNOWFLAKE_KEY_PASSPHRASE" },
+    databricks: { label: "Databricks SQL", dbLabel: "Catalog Name", placeholder: "main", net: true, hostPh: "adb-123456.azuredatabricks.net", port: "", ref: "env://DATABRICKS_TOKEN" },
+  };
+  const tabConn = document.getElementById("db-tab-connection");
+  const tabStore = document.getElementById("db-tab-store");
+  const step1 = document.getElementById("db-step-1");
+  const step2 = document.getElementById("db-step-2");
+  const st1 = document.getElementById("db-stepper-1");
+  const st2 = document.getElementById("db-stepper-2");
+  const stLine = document.getElementById("db-stepper-line");
+  const provIn = document.getElementById("db-provider");
+  const heading = document.getElementById("db-cfg-heading");
+  const nameLbl = document.getElementById("db-name-label");
+  const nameIn = document.getElementById("db-name-input");
+  const netFields = document.getElementById("db-network-fields");
+  const sfFields = document.getElementById("db-snowflake-fields");
+  const dbxFields = document.getElementById("db-databricks-fields");
+  const hostIn = document.getElementById("db-host");
+  const portIn = document.getElementById("db-port");
+  const refIn = document.getElementById("db-secret-ref");
+  const userSel = document.getElementById("db-user-select");
+  const userIn = document.getElementById("db-user");
+
+  userSel.addEventListener("change", () => {
+    if (userSel.value === "__custom__") {
+      userIn.style.display = "block";
+      userIn.value = "";
+      userIn.focus();
+    } else {
+      userIn.style.display = "none";
+      userIn.value = userSel.value;
+    }
+  });
+
+  function switchTab(name) {
+    document.querySelectorAll("[data-db-top-tab]").forEach((b) => {
+      b.classList.toggle("active", b.getAttribute("data-db-top-tab") === name);
+    });
+    tabConn.classList.toggle("is-hidden", name !== "connection");
+    tabStore.classList.toggle("is-hidden", name !== "store");
+  }
+
+  function pickDb(id) {
+    const m = meta[id];
+    if (!m) return;
+    provIn.value = id;
+    heading.textContent = "Configure " + m.label;
+    nameLbl.childNodes[0].nodeValue = m.dbLabel + " ";
+    nameIn.placeholder = m.placeholder;
+    netFields.style.display = m.net ? "block" : "none";
+    sfFields.style.display = id === "snowflake" ? "block" : "none";
+    dbxFields.style.display = id === "databricks" ? "block" : "none";
+    // Disable inactive provider inputs so only active auth_mode submits
+    sfFields.querySelectorAll("input, select").forEach((el) => { el.disabled = id !== "snowflake"; });
+    dbxFields.querySelectorAll("input, select").forEach((el) => { el.disabled = id !== "databricks"; });
+    if (m.hostPh) hostIn.placeholder = m.hostPh;
+    if (m.port) portIn.value = m.port;
+    else portIn.value = "";
+    refIn.value = m.ref;
+    if (id === "postgres") {
+      userSel.value = "postgres";
+      userIn.value = "postgres";
+      userIn.style.display = "none";
+    } else if (id === "mysql") {
+      userSel.value = "root";
+      userIn.value = "root";
+      userIn.style.display = "none";
+    } else if (id === "snowflake" || id === "databricks") {
+      userSel.value = "__custom__";
+      userIn.style.display = "block";
+      userIn.value = id === "databricks" ? "token" : "";
+    }
+    document.querySelectorAll("[data-pick-db]").forEach((c) => {
+      c.classList.toggle("selected", c.getAttribute("data-pick-db") === id);
+    });
+  }
+
+  function goStep(n) {
+    step1.style.display = n === 1 ? "block" : "none";
+    step2.style.display = n === 2 ? "block" : "none";
+    st1.classList.toggle("active", n === 1);
+    st1.classList.toggle("done", n === 2);
+    st2.classList.toggle("active", n === 2);
+    stLine.classList.toggle("done", n === 2);
+  }
+
+  document.querySelectorAll("[data-db-top-tab]").forEach((b) => {
+    b.addEventListener("click", () => switchTab(b.getAttribute("data-db-top-tab")));
+  });
+  document.querySelectorAll("[data-pick-db]").forEach((c) => {
+    c.addEventListener("click", () => pickDb(c.getAttribute("data-pick-db")));
+  });
+  document.getElementById("db-btn-continue").addEventListener("click", () => goStep(2));
+  document.getElementById("db-btn-back").addEventListener("click", () => goStep(1));
+  st1.addEventListener("click", () => goStep(1));
+  st2.addEventListener("click", () => goStep(2));
+  const emptyAdd = document.getElementById("db-empty-add");
+  if (emptyAdd) emptyAdd.addEventListener("click", () => { switchTab("connection"); goStep(1); });
+})();
+</script>
+{% endblock %}

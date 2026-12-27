@@ -1,0 +1,114 @@
+model_id: education-core
+version: "1.0.0"
+domain: education
+description: >
+  Reference Model for the synthetic school database acceptance demo.
+  Explicitly disambiguates overlapping column names (`grade` and `class`).
+
+concepts:
+  - id: academic_standard
+    name: Academic Standard
+    description: Numeric grade or academic year level in school (e.g., 10, 11, 12).
+    aliases:
+      - grade
+      - standard
+      - academic_standard
+      - year_level
+    allowed_types:
+      - int
+      - integer
+      - smallint
+      - bigint
+    scopes:
+      - table_patterns:
+          - students
+          - student_*
+        column_names:
+          - grade
+          - std
+          - standard
+        priority: 100
+      - negative_table_patterns:
+          - exam_*
+          - "*result*"
+          - assessment*
+    auto_approve_min_confidence: 0.95
+
+  - id: section
+    name: Class Section
+    description: Classroom division or homeroom section (e.g., A, B, C).
+    aliases:
+      - class
+      - section
+      - division
+    allowed_types:
+      - char
+      - varchar
+      - text
+    scopes:
+      - table_patterns:
+          - students
+          - enrollments
+        column_names:
+          - class
+          - section
+        priority: 100
+      - negative_table_patterns:
+          - fee_*
+          - fees
+          - payment_*
+    auto_approve_min_confidence: 0.95
+
+  - id: exam_result_grade
+    name: Examination Result Grade
+    description: Letter grade earned on an assessment or exam (e.g., A+, A, B).
+    aliases:
+      - grade
+      - result_grade
+      - letter_grade
+    allowed_types:
+      - char
+      - varchar
+      - text
+      - enum
+    scopes:
+      - table_patterns:
+          - exam_results
+          - "*_results"
+          - assessments
+        column_names:
+          - grade
+          - letter_grade
+          - result_grade
+        priority: 100
+      - negative_table_patterns:
+          - students
+    auto_approve_min_confidence: 0.95
+
+  - id: fee_category
+    name: Fee Category
+    description: Billing category for school fees (e.g., Tuition, Transport, Lab).
+    aliases:
+      - class
+      - fee_class
+      - fee_category
+      - category
+      - fee_type
+    allowed_types:
+      - varchar
+      - text
+      - enum
+    scopes:
+      - table_patterns:
+          - fee_details
+          - fees
+          - "*_fees"
+        column_names:
+          - class
+          - fee_class
+          - category
+          - fee_type
+        priority: 100
+      - negative_table_patterns:
+          - students
+    auto_approve_min_confidence: 0.95
