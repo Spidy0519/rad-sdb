@@ -1084,10 +1084,13 @@ html:not([data-theme="light"]) .cui-shell {
 
     <!-- Chats Tab -->
     <div class="cui-side-body" id="side-pane-history">
-      <button type="button" class="cui-new-btn" id="btn-new-chat">
-        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
-        <span>New Chat</span>
-      </button>
+      <div style="display:flex;gap:6px;align-items:center;">
+        <button type="button" class="cui-new-btn" id="btn-new-chat" style="flex:1;">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+          <span>New Chat</span>
+        </button>
+        <button type="button" class="btn btn-sm" id="btn-clear-all-chats" title="Delete all chat history and follow-up memory for the selected database only" style="height:36px;padding:0 10px;color:var(--danger);white-space:nowrap;">Clear All</button>
+      </div>
       <div class="cui-search-wrap">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
         <input type="text" id="hist-filter" placeholder="Search chat threads…">
@@ -1473,6 +1476,18 @@ html:not([data-theme="light"]) .cui-shell {
     input.focus();
   }
   newChatBtn?.addEventListener("click", startNewChat);
+  document.getElementById("btn-clear-all-chats")?.addEventListener("click", async () => {
+    if (!srcSel?.value) return;
+    const dbName = srcSel.options[srcSel.selectedIndex]?.text || "this database";
+    if (!confirm(`Clear ALL chat history and follow-up memory inside "${dbName}"? Other databases are not affected.`)) return;
+    await fetch("/api/chat/memory/clear/", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-CSRFToken": csrfToken },
+      body: JSON.stringify({ source_id: srcSel.value }),
+    });
+    startNewChat();
+    await refreshThreads();
+  });
 
   function humanLabel(col) {
     return String(col || "")

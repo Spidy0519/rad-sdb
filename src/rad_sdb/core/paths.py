@@ -20,18 +20,23 @@ def get_rad_home() -> Path:
     return (Path.home() / APP_DIR_NAME).resolve()
 
 
-def ensure_rad_home(*, legacy_dir: str | Path | None = ".udb") -> Path:
-    """Ensure ``~/.rad`` exists, write schema version marker, and safely migrate legacy ``.udb`` files.
+def ensure_rad_home(*, legacy_dir: str | Path | None = None) -> Path:
+    """Ensure ``~/.rad`` exists, write schema version marker, and optionally migrate legacy ``.udb``.
 
+    Starts 100% clean for all users by default. Legacy ``./.udb`` migration only runs
+    when ``legacy_dir`` is explicitly passed or ``RAD_MIGRATE_LEGACY=1`` is set.
     Never overwrites existing files in ``~/.rad`` and never deletes the legacy directory.
     """
     home = get_rad_home()
     home.mkdir(parents=True, exist_ok=True)
     (home / "secrets").mkdir(parents=True, exist_ok=True)
 
-    # One-time non-destructive copy of legacy ./.udb pointer/provider files
-    if legacy_dir is not None:
-        leg = Path(legacy_dir)
+    # Opt-in non-destructive copy of legacy ./.udb pointer/provider files
+    effective_legacy: str | Path | None = legacy_dir
+    if effective_legacy is None and os.environ.get("RAD_MIGRATE_LEGACY", "").strip() == "1":
+        effective_legacy = ".udb"
+    if effective_legacy is not None:
+        leg = Path(effective_legacy)
         if leg.is_dir() and leg.resolve() != home:
             for fname in ("connections.json", "ai_providers.json", "metadata.db"):
                 src = leg / fname

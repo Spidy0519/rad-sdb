@@ -8,6 +8,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 ### Fixed
 - Bundled `pymysql` and `psycopg[binary]` into base dependencies so plain `pip install rad-sdb` / `uv tool install rad-sdb` connects to SQLite, MySQL, and PostgreSQL out of the box (kept `mysql` and `postgres` as compatibility extras).
 - Caught `ModuleNotFoundError` during source creation to show the exact `pip install "rad-sdb[<provider>]"` command instead of a misleading `CREATE TABLE/INDEX permission` error.
+- Stopped silent auto-migration of legacy `./.udb/` into `~/.rad/` (now opt-in via `RAD_MIGRATE_LEGACY=1`) so every fresh install starts 100% clean.
+- Added a **Clear All** button in the AI Chat History panel to clear chat history and follow-up memory only for the selected database.
 
 ## [0.1.0] - 2026-12-27
 
