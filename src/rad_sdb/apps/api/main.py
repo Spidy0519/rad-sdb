@@ -395,7 +395,7 @@ def create_app(
 
     app = FastAPI(
         title="RAD-SDB (Universal Database Intelligence Platform)",
-        version="0.1.1",
+        version="0.1.2",
         description="Deterministic schema discovery, immutable metadata catalog, Reference Model semantics, API, SDK, MCP, and dashboard.",
         lifespan=_lifespan,
     )
@@ -2180,7 +2180,20 @@ def create_app(
                         await app.state.dashboard_wsgi(ui_scope, receive, send)
                         return
                     token_map = app.state.token_map
-                    if token_map:
+                    if not token_map:
+                        if cfg.environment.lower() == "prod" or not cfg.allow_local_no_auth:
+                            resp = JSONResponse(
+                                status_code=401,
+                                content={
+                                    "error": {
+                                        "code": "unauthorized",
+                                        "message": "API authentication is required for /mcp (configure UDB_API_TOKENS or set UDB_ALLOW_LOCAL_NO_AUTH=true for local dev).",
+                                    }
+                                },
+                            )
+                            await resp(scope, receive, send)
+                            return
+                    else:
                         auth_hdr = headers.get("authorization", "")
                         token = (
                             auth_hdr.split(" ", 1)[1].strip()

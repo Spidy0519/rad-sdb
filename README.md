@@ -26,7 +26,9 @@ rad doctor               # Check Python, packages, DB drivers, ~/.rad, port, and
 
 ```bash
 docker build -t rad-sdb .
-docker run -p 8000:8000 -e UDB_API_TOKENS='{"change-me":{"user_id":"admin","workspace_ids":["ws_default"],"roles":["admin"]}}' rad-sdb
+# Generate a strong random token first:
+#   python -c "import secrets; print(secrets.token_urlsafe(32))"
+docker run -p 127.0.0.1:8000:8000 -e UDB_API_TOKENS='{"<GENERATED_STRONG_TOKEN>":{"user_id":"admin","workspace_ids":["ws_default"],"roles":["admin"]}}' rad-sdb
 ```
 
 ### CLI Options
@@ -39,16 +41,23 @@ rad doctor               # Run environment diagnostics
 rad --host 0.0.0.0       # Network bind (set UDB_API_TOKENS first!)
 ```
 
-### Optional Database & Security Extras
+### Included & Optional Database Drivers
+
+SQLite, **MySQL / MariaDB** (`pymysql`), and **PostgreSQL** (`psycopg[binary]`) drivers are included in the base installation so plain `pip install rad-sdb` / `uv tool install rad-sdb` works out of the box.
+
+Optional extras:
 
 ```bash
-pip install "rad-sdb[mysql]"        # MySQL / MariaDB
-pip install "rad-sdb[postgres]"     # PostgreSQL
 pip install "rad-sdb[mssql]"        # SQL Server
 pip install "rad-sdb[snowflake]"    # Snowflake (key-pair or OAuth)
 pip install "rad-sdb[databricks]"   # Databricks SQL & Unity Catalog (PAT or OAuth)
 pip install "rad-sdb[keyring]"      # Store secrets in OS Keyring
+pip install "rad-sdb[mcp]"          # Streamable HTTP & stdio MCP server SDK
 ```
+
+> **Read-only database user recommendation:** Always connect with a **least-privilege, read-only database account** (`SELECT`-only on business tables) in production.
+> - In **`UDB_STORAGE_MODE=separate`** (recommended for strict read-only source DBs), RAD-SDB stores catalog metadata in its own database (`~/.rad/metadata.db` or `UDB_METADATA_DB_URL`), so the source DB user only ever needs `SELECT`.
+> - In default **`in_db`** mode, RAD-SDB creates and updates internal `_udb_*` / `udb_meta` catalog tables inside the connected DB, so grant `CREATE`/`INSERT`/`UPDATE`/`DELETE` **only** on that metadata namespace/schema — keep business tables read-only.
 
 ## Security Highlights
 
@@ -60,7 +69,7 @@ pip install "rad-sdb[keyring]"      # Store secrets in OS Keyring
 
 ## Data Directory
 
-User config, connection pointers, encrypted vault, and optional local metadata DB live in **`~/.rad/`** (override with `RAD_HOME`). Existing `./.udb/` files are migrated non-destructively on first run.
+User config, connection pointers, encrypted vault, and optional local metadata DB live in **`~/.rad/`** (override with `RAD_HOME`). Every fresh install starts clean. Migration from a legacy `./.udb/` directory is opt-in (`RAD_MIGRATE_LEGACY=1`) and non-destructive.
 
 ## Development
 
@@ -73,11 +82,11 @@ uv run mypy src
 
 ## Documentation
 
-- [Getting Started Guide](docs/getting-started.md)
-- [Architecture & Metadata Storage](docs/architecture.md)
-- [UI Design Specification](docs/ui-design-spec.md)
-- [Architecture Decision Records](docs/adr/)
-- [Security Policy](SECURITY.md)
-- [Contributing](CONTRIBUTING.md)
-- [Changelog](CHANGELOG.md)
-- [License (MIT)](LICENSE)
+- [Getting Started Guide](https://github.com/Spidy0519/rad-sdb/blob/main/docs/getting-started.md)
+- [Architecture & Metadata Storage](https://github.com/Spidy0519/rad-sdb/blob/main/docs/architecture.md)
+- [UI Design Specification](https://github.com/Spidy0519/rad-sdb/blob/main/docs/ui-design-spec.md)
+- [Architecture Decision Records](https://github.com/Spidy0519/rad-sdb/tree/main/docs/adr/)
+- [Security Policy](https://github.com/Spidy0519/rad-sdb/blob/main/SECURITY.md)
+- [Contributing](https://github.com/Spidy0519/rad-sdb/blob/main/CONTRIBUTING.md)
+- [Changelog](https://github.com/Spidy0519/rad-sdb/blob/main/CHANGELOG.md)
+- [License (MIT)](https://github.com/Spidy0519/rad-sdb/blob/main/LICENSE)

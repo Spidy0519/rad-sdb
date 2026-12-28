@@ -18,9 +18,9 @@ UDIP defaults to **`storage_mode = "in_db"`**, storing all discovered metadata d
 | **MySQL / MariaDB** | `_udb_*` table prefix | `my_database._udb_*` |
 | **PostgreSQL / SQL Server** | Dedicated `udb_meta` schema | `mydb.udb_meta._udb_*` |
 
-A tiny pointer-only file **`.udb/connections.json`** stores *only* `DataSource` connection pointers + `SecretRef` URIs (**zero** catalog metadata, **zero** plaintext passwords).
+A tiny pointer-only file **`~/.rad/connections.json`** (override with `RAD_HOME`) stores *only* `DataSource` connection pointers + `SecretRef` URIs (**zero** catalog metadata, **zero** plaintext passwords).
 
-> **Legacy mode:** Set `UDB_STORAGE_MODE=separate` to use a separate `UDB_METADATA_DB_URL` database.
+> **Separate metadata mode (for strict read-only source DBs):** Set `UDB_STORAGE_MODE=separate` to use a separate `UDB_METADATA_DB_URL` database (default `~/.rad/metadata.db`).
 
 ### Internal Metadata Tables (18 Tables in `src/rad_sdb/storage/models.py`)
 
@@ -90,5 +90,5 @@ On large multi-hundred-table ERP databases, `_udb_search_index` ranks the releva
 | Secret Type | Storage Location | Persisted to Disk? |
 |---|---|---|
 | **Source DB password** | External env var / file referenced by `secret_ref_uri` (`env://`, `file://`, `none://`) | **No** |
-| **AI Provider API key** | Local gitignored `.env` file (managed via `/ai/`) or OS env var | **Yes (`.env`, gitignored)** |
-| **AI Provider non-secret config** | `.udb/ai_providers.json` (provider order, active model, base URL, failover flag) | **Yes (gitignored, zero keys)** |
+| **AI Provider API key** | `SecretVault` (OS keyring if `keyring` extra installed, else Fernet-encrypted `~/.rad/secrets.enc`), local gitignored `.env`, or OS env var | **Yes (encrypted / `.env`, gitignored)** |
+| **AI Provider non-secret config** | `~/.rad/ai_providers.json` (provider order, active model, base URL, failover flag) | **Yes (gitignored, zero keys)** |

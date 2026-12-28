@@ -18,6 +18,8 @@ htmlcov/
 *.db
 *.sqlite
 *.sqlite3
+*.enc
+.vault_key
 .udb/
 .rad/
 .env

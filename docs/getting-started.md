@@ -37,24 +37,24 @@ flowchart LR
 
 ## 2. How to Start the Software
 
-### Prerequisites (one-time)
-Install dependencies (including MySQL driver + SQLGlot agent extra):
-```powershell
-cd d:\College\rad
-uv sync --extra mysql --extra api --extra cli --extra sdk --extra dashboard --extra agent --extra dev
+### Quick Start (Recommended)
+```bash
+uv tool install rad-sdb
+# or: pip install rad-sdb
+rad
 ```
-*(For PostgreSQL support later, also add `--extra postgres`.)*
+`rad` starts the FastAPI API, MCP endpoint (`/mcp/`), and Django Dashboard together on **one local port** (`http://127.0.0.1:8000` by default; auto-picks the next free port if busy). SQLite, MySQL (`pymysql`), and PostgreSQL (`psycopg[binary]`) drivers are included by default.
 
-### Start UDIP
+### From Source (Development)
 ```powershell
-cd d:\College\rad
-uv run --no-sync python run_server.py
+uv sync --extra mcp --extra dev
+uv run rad
 ```
-This single command starts:
-1. **FastAPI** on **`http://127.0.0.1:8000`** (Swagger docs: `/docs`) in clean `in_db` metadata mode.
-2. **Django Dashboard** on **`http://127.0.0.1:8080`**.
+*(Legacy dual-port dev launcher: `uv run --no-sync python run_server.py` starts FastAPI on `:8000` and Django on `:8080`.)*
 
-Press **`Ctrl+C`** to stop both servers.
+> **Security tip:** Connect with a **read-only database user** (`SELECT`-only on business tables). If you cannot grant `CREATE TABLE` for `_udb_*` / `udb_meta`, run with `UDB_STORAGE_MODE=separate` so metadata stays inside `~/.rad/metadata.db` (or `UDB_METADATA_DB_URL`).
+
+Press **`Ctrl+C`** to stop the server.
 
 ---
 
@@ -148,12 +148,12 @@ flowchart TD
 
 | Error | Fix |
 |---|---|
-| `MySQL driver not installed` | Run `uv sync --extra mysql --extra api --extra cli --extra sdk --extra dashboard --extra agent --extra dev` and restart `run_server.py`. |
+| `MySQL driver not installed` | Upgrade to `rad-sdb>=0.1.1` (includes `pymysql` and `psycopg[binary]` by default), or install optional extras (`mssql`, `snowflake`, `databricks`, `keyring`, `mcp`). |
 | `Environment variable ... not set: MYSQL_PASSWORD` | Set **Secret Reference** to `none://` for passwordless local MariaDB, or set `$env:MYSQL_PASSWORD="..."` before starting `run_server.py`. |
 | `Access denied for user 'readonly_user'` | Pick **`root`** from the **Read-Only Username** dropdown (or create `readonly_user` with `GRANT SELECT`). |
 | `Can't connect to MySQL server on 127.0.0.1` | Start your MySQL/MariaDB service (e.g. XAMPP) and verify host & port (`3306` by default). |
-| `Groq 404 Not Found` | Use active Groq model **`openai/gpt-oss-120b`** (not deprecated `llama-3.3-70b-versatile`). |
-| `timed out` on 528-table DB | Restart `run_server.py` to load the updated smart table pruning (`max_tables=12`) and `45s`/`60s` timeouts. |
+| `Groq 404 Not Found` | Select an active model from the **Refresh Models** dropdown in `/ai/` (deprecated model IDs return 404). |
+| `timed out` on large DBs | Restart `rad` to reload schema context pruning and query timeouts. |
 
 ---
 

@@ -3,6 +3,23 @@
 All notable changes to `rad-sdb` are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.1.2] - 2026-12-28
+
+### Added
+- Author metadata and `[project.urls]` (`Repository`, `Issues`, `Changelog`) in `pyproject.toml`.
+- Comprehensive multi-dialect security test matrix (`tests/security/test_v012_security_matrix.py`) covering `DROP`, `DELETE`, `UPDATE`, `INSERT`, multi-statement queries, data-modifying CTEs, recursive CTEs, dangerous functions, normal `SELECT`s across all 6 dialects (`sqlite`, `mysql`, `postgres`, `mssql`, `snowflake`, `databricks`), PII masking, `disable_row_sharing`, and API/MCP token auth.
+
+### Changed
+- Synced package version to `0.1.2` across `pyproject.toml`, `rad_sdb.__version__`, FastAPI app, `rad` CLI, and MCP server (fixing stale `0.1.0` strings).
+- Updated `README.md` with absolute GitHub URLs for PyPI rendering, localhost-bound Docker port (`127.0.0.1:8000:8000`) with random token generation guidance, accurate bundled vs optional driver list, opt-in `RAD_MIGRATE_LEGACY=1` migration note, and explicit recommendation to connect with a read-only database user.
+- Updated `docs/getting-started.md` and `docs/architecture.md` to match the single-port `rad` CLI, `~/.rad/` data directory, and bundled MySQL/PostgreSQL drivers.
+- Updated `.github/workflows/publish.yml` to trigger on GitHub release (`published`), build with `uv`, and publish directly via PyPI Trusted Publishing (`environment: pypi`, `id-token: write`, no API token).
+- Simplified `.github/workflows/ci.yml` install step to `uv sync --extra mcp --extra dev`.
+- Added `*.enc` and `.vault_key` to `.gitignore`.
+
+### Security
+- Fixed `_MCPAuthMiddleware` in `src/rad_sdb/apps/api/main.py` to fail closed (`HTTP 401`) on `/mcp/` when `UDB_API_TOKENS` is empty in production mode or when `allow_local_no_auth=False`, matching `/api/v1/*` behavior.
+
 ## [0.1.1] - 2026-12-27
 
 ### Fixed

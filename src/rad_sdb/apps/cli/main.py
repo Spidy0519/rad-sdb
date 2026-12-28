@@ -22,7 +22,7 @@ from rich.table import Table
 from rad_sdb.core.paths import ensure_rad_home
 from rad_sdb.sdk.client import UDBClient
 
-__version__ = "0.1.1"
+__version__ = "0.1.2"
 
 app = typer.Typer(help="RAD-SDB — Universal Database Intelligence Platform", invoke_without_command=True)
 source_app = typer.Typer(help="Manage data sources")

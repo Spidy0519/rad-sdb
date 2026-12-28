@@ -19,7 +19,7 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
       - name: Install package and test extras
-        run: uv sync --extra mysql --extra postgres --extra mcp --extra dev
+        run: uv sync --extra mcp --extra dev
       - name: Environment doctor
         run: uv run rad doctor
       - name: Lint (ruff)
