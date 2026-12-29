@@ -539,7 +539,12 @@ def _builtin_plan_sql(
         )
 
     if "row count" in q or ("count" in q and "each table" in q):
-        parts = [f"SELECT '{name}' AS table_name, COUNT(*) AS row_count FROM {name}" for name in sorted(tables)]
+        # Identifiers originate from the pinned CatalogSnapshot and pass SQLGlot AST guard before execution.
+        parts = [
+            f"SELECT '{name}' AS table_name, COUNT(*) AS row_count FROM {name}"  # nosec B608
+            for name in sorted(tables)
+            if re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", name)
+        ]
         if parts:
             return " UNION ALL ".join(parts), ["Built UNION ALL read-only row counts across discovered tables."]
 
@@ -581,16 +586,16 @@ def _builtin_plan_sql(
         )
 
     for tname in sorted(tables):
-        if tname in q:
+        if tname in q and re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", tname):
             return (
-                f"SELECT {_select_list(tname)} FROM {tname}",
+                f"SELECT {_select_list(tname)} FROM {tname}",  # nosec B608 - snapshot identifier validated by AST guard
                 [f"Matched table '{tname}' in pinned snapshot."],
             )
 
-    first = next(iter(sorted(tables)), None)
+    first = next((t for t in sorted(tables) if re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", t)), None)
     if first:
         return (
-            f"SELECT {_select_list(first)} FROM {first}",
+            f"SELECT {_select_list(first)} FROM {first}",  # nosec B608 - snapshot identifier validated by AST guard
             [f"Defaulted to previewing first table '{first}' (switch to a live AI provider for open-ended SQL)."],
         )
     return "", ["No tables found in pinned snapshot."]
