@@ -5,7 +5,7 @@ Thank you for contributing! RAD-SDB is an MIT-licensed, security-first database 
 ## Setup
 
 ```bash
-git clone https://github.com/your-org/rad-sdb.git
+git clone https://github.com/Spidy0519/rad-sdb.git
 cd rad-sdb
 uv sync --extra api --extra cli --extra sdk --extra dashboard --extra agent --extra mcp --extra dev
 ```

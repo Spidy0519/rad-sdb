@@ -6,7 +6,7 @@ from django.conf import settings
 from django.urls import path, re_path
 from django.views.static import serve
 
-from . import views
+from . import project_views, views
 
 urlpatterns = [
     path("", views.home, name="home"),
@@ -33,6 +33,24 @@ urlpatterns = [
     path("chat/", views.chat_view, name="chat_view"),
     path("ai/", views.ai_providers_view, name="ai_providers_view"),
     path("mcp/", views.mcp_view, name="mcp_view"),
+    path("projects/", project_views.projects_list_view, name="projects_list"),
+    path("projects/new/", project_views.project_wizard_view, name="project_wizard"),
+    path("projects/<str:project_id>/", project_views.project_detail_view, name="project_detail"),
+    path("projects/<str:project_id>/update/", project_views.project_update_action, name="project_update"),
+    path("projects/<str:project_id>/permissions/", project_views.project_permissions_action, name="project_permissions"),
+    path("projects/<str:project_id>/ai/", project_views.project_ai_action, name="project_ai"),
+    path("projects/<str:project_id>/ai/models/", project_views.project_ai_models_api, name="project_ai_models"),
+    path("projects/<str:project_id>/keys/", project_views.project_key_action, name="project_keys"),
+    path("projects/<str:project_id>/status/", project_views.project_status_action, name="project_status"),
+    path("projects/<str:project_id>/test-chat/", project_views.project_test_chat_action, name="project_test_chat"),
+    path("projects/<str:project_id>/chat/history/", project_views.project_chat_history_api, name="project_chat_history"),
+    path("projects/<str:project_id>/chat/send/", project_views.project_chat_send_api, name="project_chat_send"),
+    path("projects/<str:project_id>/chat/clear/", project_views.project_chat_clear_api, name="project_chat_clear"),
+    path("projects/<str:project_id>/roles/", project_views.project_role_action, name="project_role_action"),
+    path("projects/<str:project_id>/scan/", project_views.project_scan_action, name="project_scan"),
+    path("projects/<str:project_id>/logs/export/", project_views.project_logs_export, name="project_logs_export"),
+    path("integrations/", project_views.integrations_view, name="integrations_view"),
+    path("integrations/test/", project_views.integrations_test_action, name="integrations_test"),
     path("ai/update/", views.ai_providers_update, name="ai_providers_update"),
     path("ai/test/", views.ai_providers_test, name="ai_providers_test"),
     path("ai/failover/", views.ai_failover_update, name="ai_failover_update"),

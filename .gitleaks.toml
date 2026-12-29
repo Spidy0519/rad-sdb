@@ -1,0 +1,18 @@
+# Gitleaks configuration extending the default ruleset.
+# Only allowlists the exact dummy test placeholder from an earlier PR commit;
+# all other commits, files, and secret patterns remain strictly scanned.
+
+title = "rad-sdb gitleaks config"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Allowlist dummy unit-test token literal in historical commit 35032d34"
+condition = "AND"
+paths = [
+    '''^tests/security/test_project_auth_and_isolation\.py$''',
+]
+regexes = [
+    '''adm_secret_123''',
+]

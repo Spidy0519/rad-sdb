@@ -537,6 +537,8 @@ class InDBCatalogManager:
         if not re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", pg_schema):
             raise ValueError(f"Invalid metadata schema identifier: {pg_schema!r}")
         self._resolver = resolver
+        if not re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", pg_schema):
+            raise ValueError(f"Invalid metadata schema identifier: {pg_schema!r}")
         self._pg_schema = pg_schema
         self._stores: dict[str, tuple[tuple[str, str | None, int | None, str, str | None, str], SourceCatalogStore]] = {}
         self._lock = threading.Lock()
@@ -554,15 +556,15 @@ class InDBCatalogManager:
     def _ensure_dedicated_schema(self, engine: Engine) -> None:
         if engine.dialect.name == "postgresql":
             with engine.begin() as conn:
-                conn.execute(text(f'CREATE SCHEMA IF NOT EXISTS "{self._pg_schema}"'))
+                conn.execute(text(f'CREATE SCHEMA IF NOT EXISTS "{self._pg_schema}"'))  # nosec B608 - validated identifier
         elif engine.dialect.name == "mssql":
             with engine.begin() as conn:
-                conn.execute(
-                    text(
-                        f"IF NOT EXISTS (SELECT * FROM sys.schemas WHERE name = N'{self._pg_schema}') "
-                        f"EXEC('CREATE SCHEMA [{self._pg_schema}]')"
-                    )
-                )
+                exists = conn.execute(
+                    text("SELECT 1 FROM sys.schemas WHERE name = :schema_name"),
+                    {"schema_name": self._pg_schema},
+                ).first()
+                if exists is None:
+                    conn.execute(text(f"CREATE SCHEMA [{self._pg_schema}]"))  # nosec B608 - validated identifier
 
     def get_store(self, source: DataSource) -> SourceCatalogStore:
         with self._lock:

@@ -522,20 +522,25 @@ class HotSwapAIManager:
         env_path: str | Path | None = None,
         config_path: str | Path | None = None,
         ollama_settings: OllamaSettings | None = None,
+        initial_config: AIProviderConfig | None = None,
+        initial_api_key: str | None = None,
+        persist_enabled: bool = True,
     ) -> None:
         self._resolver = secret_resolver
         self._vault = InMemoryKeyVault()
-        self._env_path = Path(env_path) if env_path else None
-        self._config_path = Path(config_path) if config_path else None
+        self._env_path = Path(env_path) if (env_path and persist_enabled) else None
+        self._config_path = Path(config_path) if (config_path and persist_enabled) else None
         self._ollama_settings = ollama_settings or OllamaSettings()
         self._ollama_profiler = OllamaHardwareProfiler(ttl_seconds=60.0)
         self._ollama_clients: dict[tuple[str, str], OllamaNativeLLM] = {}
         self._lock = threading.Lock()
-        self._config = AIProviderConfig()
+        self._config = initial_config or AIProviderConfig()
         self._connections: dict[str, SavedAIConnection] = {}
-        self._auto_failover: bool = True
+        self._auto_failover: bool = initial_config is None
         self._last_errors: dict[str, str] = {}
 
+        if initial_api_key and initial_config is not None:
+            self._vault.set_key(initial_config.provider, initial_api_key)
         if self._env_path is not None:
             _load_env_file(self._env_path)
         if self._config_path is not None:
@@ -1371,6 +1376,7 @@ class OpenAICompatibleLLM:
         self._api_key = api_key
         self._temperature = temperature
         self._timeout = timeout
+        self.last_usage: dict[str, int] | None = None
 
     def complete(self, prompt: str, *, system: str = "") -> str:
         url = f"{self._base_url}/chat/completions"
@@ -1400,6 +1406,15 @@ class OpenAICompatibleLLM:
                     pass
                 raise RuntimeError(f"HTTP {resp.status_code} from {self._model}: {detail}")
             data = resp.json()
+        raw_usage = data.get("usage")
+        if isinstance(raw_usage, dict):
+            self.last_usage = {
+                "prompt_tokens": int(raw_usage.get("prompt_tokens") or 0),
+                "completion_tokens": int(raw_usage.get("completion_tokens") or 0),
+                "total_tokens": int(raw_usage.get("total_tokens") or 0),
+            }
+        else:
+            self.last_usage = None
         return str(data["choices"][0]["message"]["content"])
 
 
@@ -1420,6 +1435,7 @@ class AnthropicMessagesLLM:
         self._api_key = api_key or ""
         self._temperature = temperature
         self._timeout = timeout
+        self.last_usage: dict[str, int] | None = None
 
     def complete(self, prompt: str, *, system: str = "") -> str:
         url = f"{self._base_url}/messages"
@@ -1448,4 +1464,15 @@ class AnthropicMessagesLLM:
                     pass
                 raise RuntimeError(f"HTTP {resp.status_code} from {self._model}: {detail}")
             data = resp.json()
+        raw_usage = data.get("usage")
+        if isinstance(raw_usage, dict):
+            pt = int(raw_usage.get("input_tokens") or 0)
+            ct = int(raw_usage.get("output_tokens") or 0)
+            self.last_usage = {
+                "prompt_tokens": pt,
+                "completion_tokens": ct,
+                "total_tokens": pt + ct,
+            }
+        else:
+            self.last_usage = None
         return str(data["content"][0]["text"])

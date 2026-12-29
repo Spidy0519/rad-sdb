@@ -23,6 +23,8 @@ from rad_sdb.core.paths import ensure_rad_home
 from rad_sdb.sdk.client import UDBClient
 
 __version__ = "0.1.2"
+_WILDCARD_HOSTS = frozenset({"0.0.0.0", "::"})  # nosec B104 - comparison only, default bind is 127.0.0.1
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost"})
 
 app = typer.Typer(help="RAD-SDB — Universal Database Intelligence Platform", invoke_without_command=True)
 source_app = typer.Typer(help="Manage data sources")
@@ -96,13 +98,13 @@ def _serve_single_port(*, host: str, port: int, no_browser: bool, port_explicit:
 
     rad_home = ensure_rad_home()
     env_path = rad_home / ".env"
-    api_url = f"http://127.0.0.1:{port}" if host in ("0.0.0.0", "127.0.0.1", "localhost") else f"http://{host}:{port}"
+    api_url = f"http://127.0.0.1:{port}" if host in (_WILDCARD_HOSTS | _LOOPBACK_HOSTS) else f"http://{host}:{port}"
 
     os.environ.setdefault("UDB_API_URL", api_url)
     os.environ.setdefault("DJANGO_SETTINGS_MODULE", "rad_sdb.apps.dashboard.settings")
 
     allowed_hosts = {h.strip() for h in os.environ.get("UDB_ALLOWED_HOSTS", "127.0.0.1,localhost,testserver").split(",") if h.strip()}
-    if host not in ("0.0.0.0", "::"):
+    if host not in _WILDCARD_HOSTS:
         allowed_hosts.add(host)
 
     cfg = Settings(
@@ -119,7 +121,7 @@ def _serve_single_port(*, host: str, port: int, no_browser: bool, port_explicit:
         console.print("[red]ERROR:[/red] Set UDB_API_TOKENS before running in production mode.")
         raise typer.Exit(1)
 
-    if host in ("0.0.0.0", "::") and not cfg.api_tokens.strip():
+    if host in _WILDCARD_HOSTS and not cfg.api_tokens.strip():
         console.print(
             "[yellow]WARNING:[/yellow] Binding to a network interface without UDB_API_TOKENS is insecure. "
             "Set UDB_API_TOKENS to require Bearer login."
@@ -133,7 +135,7 @@ def _serve_single_port(*, host: str, port: int, no_browser: bool, port_explicit:
     # Mount Django UI at "/" LAST so /healthz, /api/v1/*, and /mcp/* stay handled by FastAPI
     fastapi_app.mount("/", django_wsgi)
 
-    url = f"http://{'127.0.0.1' if host == '0.0.0.0' else host}:{port}/"
+    url = f"http://{'127.0.0.1' if host in _WILDCARD_HOSTS else host}:{port}/"
     console.print(f"\n[bold blue]RAD-SDB v{__version__}[/bold blue] running on [link={url}]{url}[/link]")
     console.print(f"  Data dir : {rad_home}")
     console.print(f"  API docs : {url}docs")

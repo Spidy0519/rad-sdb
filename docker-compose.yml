@@ -6,7 +6,7 @@ services:
       POSTGRES_USER: udb
       POSTGRES_PASSWORD: udb_dev_password
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U udb -d udb_metadata"]
       interval: 5s
@@ -19,7 +19,7 @@ services:
       MYSQL_DATABASE: school_demo
       MYSQL_ROOT_PASSWORD: root_dev_password
     ports:
-      - "3306:3306"
+      - "127.0.0.1:3306:3306"
     volumes:
       - ./tests/fixtures/school/seed_mysql.sql:/docker-entrypoint-initdb.d/01-seed.sql:ro
     healthcheck:

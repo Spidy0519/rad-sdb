@@ -9,6 +9,7 @@ import sqlglot
 from pydantic import BaseModel, Field
 from sqlglot import exp
 
+from rad_sdb.intelligence.policy import ProjectSQLPolicy
 from rad_sdb.metadata.models import CatalogSnapshot
 
 _MYSQL_CONDITIONAL_COMMENT_RE = re.compile(r"/\*![0-9]*")
@@ -447,6 +448,7 @@ def validate_read_only_sql(
     *,
     dialect: str = "sqlite",
     max_rows: int = 200,
+    sql_policy: ProjectSQLPolicy | None = None,
 ) -> SQLValidationResult:
     """Validate SQL strictly via SQLGlot AST against a pinned ``CatalogSnapshot``.
 
@@ -579,12 +581,24 @@ def validate_read_only_sql(
 
     # Build snapshot lookup (skip internal sqlite_master / information_schema if explicitly queried)
     known_tables: dict[str, set[str]] = {}
+    table_schemas: dict[str, str] = {}
     for obj in snapshot.objects:
         known_tables[obj.name.lower()] = {c.name.lower() for c in obj.columns}
+        table_schemas[obj.name.lower()] = (obj.schema_name or "").lower()
+
+    allow_system_catalogs = (
+        bool(sql_policy.allow_system_catalogs) if sql_policy is not None else True
+    )
+    if sql_policy is not None and not sql_policy.allowed_tables:
+        return SQLValidationResult(
+            valid=False,
+            reasons=("Project policy denies all tables (allowlist is empty).",),
+        )
 
     cte_names = {cte.alias_or_name.lower() for cte in stmt.find_all(exp.CTE) if cte.alias_or_name}
     referenced: set[str] = set()
     alias_to_table: dict[str, str] = {}
+    alias_to_schema: dict[str, str] = {}
     system_aliases: set[str] = set()
 
     for tbl in stmt.find_all(exp.Table):
@@ -599,18 +613,26 @@ def validate_read_only_sql(
                     f"Access to internal UDIP metadata table '{tbl.sql()}' is strictly forbidden.",
                 ),
             )
-        # Allow safe read-only system metadata views (e.g. INFORMATION_SCHEMA.TABLES, sqlite_master)
-        if tname in _SAFE_SQLITE_CATALOG_TABLES:
-            referenced.add(tname)
-            system_aliases.add((tbl.alias_or_name or tname).lower())
-            continue
-        if tschema in _SAFE_SYSTEM_SCHEMAS and tname in _SAFE_INFORMATION_SCHEMA_TABLES:
-            q_sys = f"{tschema}.{tname}"
-            referenced.add(q_sys)
-            system_aliases.add((tbl.alias_or_name or tname).lower())
-            continue
-        if tschema == "" and tname == "information_schema":
-            referenced.add(tname)
+        # Allow safe read-only system metadata views only when permitted
+        is_sys_sqlite = tname in _SAFE_SQLITE_CATALOG_TABLES
+        is_sys_info = (
+            (tschema in _SAFE_SYSTEM_SCHEMAS and tname in _SAFE_INFORMATION_SCHEMA_TABLES)
+            or (tschema == "" and tname == "information_schema")
+        )
+        if is_sys_sqlite or is_sys_info:
+            if not allow_system_catalogs:
+                return SQLValidationResult(
+                    valid=False,
+                    reasons=(
+                        f"Access to system catalog '{tbl.sql()}' is forbidden by project policy.",
+                    ),
+                )
+            if is_sys_sqlite:
+                referenced.add(tname)
+            elif tschema:
+                referenced.add(f"{tschema}.{tname}")
+            else:
+                referenced.add(tname)
             system_aliases.add((tbl.alias_or_name or tname).lower())
             continue
         if tname not in known_tables:
@@ -618,11 +640,22 @@ def validate_read_only_sql(
                 valid=False,
                 reasons=(f"Table '{tbl.sql()}' does not exist in pinned snapshot {snapshot.id}.",),
             )
+        eff_schema = tschema or table_schemas.get(tname, "")
+        if sql_policy is not None and not sql_policy.is_table_allowed(tname, eff_schema):
+            return SQLValidationResult(
+                valid=False,
+                reasons=(
+                    f"Table '{tbl.sql()}' is not permitted by project policy.",
+                ),
+            )
         referenced.add(tname)
         alias = (tbl.alias_or_name or tname).lower()
         alias_to_table[alias] = tname
+        alias_to_schema[alias] = eff_schema
 
     checks.append("tables_verified_in_snapshot")
+    if sql_policy is not None:
+        checks.append("project_table_allowlist_passed")
 
     # Verify qualified columns belong to their resolved snapshot table
     for col in stmt.find_all(exp.Column):
@@ -639,12 +672,70 @@ def validate_read_only_sql(
                     f"of snapshot {snapshot.id}.",
                 ),
             )
+        if sql_policy is not None and real_tbl:
+            blocked_cols = sql_policy.blocked_columns_for(real_tbl, alias_to_schema.get(tbl_ref, ""))
+            if col_name in blocked_cols:
+                return SQLValidationResult(
+                    valid=False,
+                    reasons=(
+                        f"Column '{col.table}.{col.name}' is blocked by project policy.",
+                    ),
+                )
     unqual_err = _validate_unqualified_columns(
         stmt, known_tables, cte_names, system_aliases, snapshot.id
     )
     if unqual_err is not None:
         return SQLValidationResult(valid=False, reasons=(unqual_err,))
     checks.append("columns_verified_in_snapshot")
+
+    # Enforce project column-level blocks on unqualified columns & wildcard SELECT *
+    if sql_policy is not None:
+        for sel in stmt.find_all(exp.Select):
+            direct_tables, has_subq = _direct_select_sources(sel)
+            # Check blocked unqualified columns in this SELECT scope
+            scope_blocked: set[str] = set()
+            scope_tbl_has_blocked = False
+            for tbl in direct_tables:
+                tn = (tbl.name or "").lower()
+                if not tn or tn in cte_names:
+                    continue
+                eff_s = (tbl.db or "").lower() or table_schemas.get(tn, "")
+                bcols = sql_policy.blocked_columns_for(tn, eff_s)
+                if bcols:
+                    scope_tbl_has_blocked = True
+                    scope_blocked.update(bcols)
+            if scope_tbl_has_blocked:
+                for proj in sel.expressions:
+                    if isinstance(proj, exp.Star):
+                        return SQLValidationResult(
+                            valid=False,
+                            reasons=(
+                                "SELECT * is forbidden when a referenced table has blocked columns; select allowed columns explicitly.",
+                            ),
+                        )
+                    if isinstance(proj, exp.Column) and proj.is_star:
+                        ref_al = (proj.table or "").lower()
+                        real_t = alias_to_table.get(ref_al, ref_al)
+                        if sql_policy.has_blocked_columns(real_t, alias_to_schema.get(ref_al, "")):
+                            return SQLValidationResult(
+                                valid=False,
+                                reasons=(
+                                    f"Wildcard '{proj.sql()}' is forbidden on table '{real_t}' because it has blocked columns.",
+                                ),
+                            )
+            if scope_blocked:
+                for col in sel.find_all(exp.Column):
+                    if col.parent_select is not sel or col.table:
+                        continue
+                    cn = (col.name or "").lower()
+                    if cn in scope_blocked:
+                        return SQLValidationResult(
+                            valid=False,
+                            reasons=(
+                                f"Column '{col.name}' is blocked by project policy.",
+                            ),
+                        )
+        checks.append("project_column_policy_passed")
 
     # Preserve AI-generated SQL without injecting LIMIT when none was written;
     # only cap explicit LIMIT/TOP clauses that exceed max_rows.

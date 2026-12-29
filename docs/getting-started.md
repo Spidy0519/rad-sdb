@@ -119,7 +119,7 @@ Open **`http://127.0.0.1:8080/connections/`** (or click **`+ Add Connection`** i
 
 ```mermaid
 flowchart TD
-    Q["1. User asks question\n(e.g. 'HREM-2026-00892 find full details')"]
+    Q["1. User asks question\n(e.g. 'find student details for STU-001')"]
     PIN["2. Pin snapshot_id + approved Reference Model version"]
     PRUNE["3. Relevant-Table Context Pruning\nRanks tables & columns for the question\n(top 12 tables + only their FK joins — prevents 528-table timeouts)"]
     AMB{"4. Ambiguous bare term?\n(e.g. 'grade' / 'class')"}

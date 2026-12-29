@@ -304,3 +304,175 @@ class UDBClient:
             json=body,
             timeout=150.0,
         )
+
+    # ── Multi-Project External Integrations (Admin) ──────────────────────
+
+    def list_projects(
+        self,
+        *,
+        status: str | None = None,
+        source_id: str | None = None,
+        ai_provider: str | None = None,
+        key_status: str | None = None,
+        search: str | None = None,
+        include_archived: bool = False,
+    ) -> list[dict[str, Any]]:
+        params: dict[str, Any] = {}
+        if status:
+            params["status"] = status
+        if source_id:
+            params["source_id"] = source_id
+        if ai_provider:
+            params["ai_provider"] = ai_provider
+        if key_status:
+            params["key_status"] = key_status
+        if search:
+            params["search"] = search
+        if include_archived:
+            params["include_archived"] = "true"
+        return self._request("GET", "/api/v1/projects", params=params)
+
+    def create_project(self, payload: dict[str, Any]) -> dict[str, Any]:
+        return self._request("POST", "/api/v1/projects", json=payload)
+
+    def get_project(self, project_id: str) -> dict[str, Any]:
+        return self._request("GET", f"/api/v1/projects/{project_id}")
+
+    def update_project(self, project_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        return self._request("PATCH", f"/api/v1/projects/{project_id}", json=payload)
+
+    def change_project_status(self, project_id: str, action: str) -> dict[str, Any]:
+        return self._request("POST", f"/api/v1/projects/{project_id}/status", json={"action": action})
+
+    def delete_project(self, project_id: str, *, confirm: bool = True) -> dict[str, Any]:
+        return self._request(
+            "DELETE",
+            f"/api/v1/projects/{project_id}",
+            params={"confirm": "true" if confirm else "false"},
+        )
+
+    def get_project_permissions(self, project_id: str) -> dict[str, Any]:
+        return self._request("GET", f"/api/v1/projects/{project_id}/permissions")
+
+    def update_project_permissions(self, project_id: str, tables: list[dict[str, Any]]) -> dict[str, Any]:
+        return self._request(
+            "PUT", f"/api/v1/projects/{project_id}/permissions", json={"tables": tables}
+        )
+
+    def upsert_project_role(
+        self,
+        project_id: str,
+        role_name: str,
+        payload: dict[str, Any],
+    ) -> dict[str, Any]:
+        return self._request("PUT", f"/api/v1/projects/{project_id}/roles/{role_name}", json=payload)
+
+    def delete_project_role(self, project_id: str, role_name: str) -> dict[str, Any]:
+        return self._request("DELETE", f"/api/v1/projects/{project_id}/roles/{role_name}")
+
+    def update_project_ai_config(self, project_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        return self._request("PUT", f"/api/v1/projects/{project_id}/ai-config", json=payload)
+
+    def delete_project_ai_config(self, project_id: str) -> dict[str, Any]:
+        return self._request("DELETE", f"/api/v1/projects/{project_id}/ai-config")
+
+    def test_project_ai_config(self, project_id: str) -> dict[str, Any]:
+        return self._request("POST", f"/api/v1/projects/{project_id}/ai-config/test", timeout=60.0)
+
+    def list_project_ai_models(self, project_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        return self._request("POST", f"/api/v1/projects/{project_id}/ai-config/models", json=payload, timeout=30.0)
+
+    def create_project_api_key(self, project_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        return self._request("POST", f"/api/v1/projects/{project_id}/api-keys", json=payload)
+
+    def update_project_api_key(
+        self, project_id: str, key_id: str, payload: dict[str, Any]
+    ) -> dict[str, Any]:
+        return self._request("PATCH", f"/api/v1/projects/{project_id}/api-keys/{key_id}", json=payload)
+
+    def delete_project_api_key(self, project_id: str, key_id: str) -> dict[str, Any]:
+        return self._request("DELETE", f"/api/v1/projects/{project_id}/api-keys/{key_id}")
+
+    def revoke_project_api_key(self, project_id: str, key_id: str) -> dict[str, Any]:
+        return self._request("POST", f"/api/v1/projects/{project_id}/api-keys/{key_id}/revoke")
+
+    def rotate_project_api_key(self, project_id: str, key_id: str) -> dict[str, Any]:
+        return self._request("POST", f"/api/v1/projects/{project_id}/api-keys/{key_id}/rotate")
+
+    def get_project_requests(self, project_id: str, *, limit: int = 50) -> list[dict[str, Any]]:
+        return self._request("GET", f"/api/v1/projects/{project_id}/requests", params={"limit": limit})
+
+    def get_project_audit(self, project_id: str, *, limit: int = 50) -> list[dict[str, Any]]:
+        return self._request("GET", f"/api/v1/projects/{project_id}/audit", params={"limit": limit})
+
+    def get_projects_summary(self) -> dict[str, Any]:
+        return self._request("GET", "/api/v1/projects/summary")
+
+    def test_project_chat(
+        self,
+        project_id: str,
+        question: str,
+        *,
+        session_id: str = "admin_test",
+        simulate_role: str | None = None,
+        max_rows: int | None = None,
+        max_context_tables: int | None = None,
+    ) -> dict[str, Any]:
+        body: dict[str, Any] = {"question": question, "session_id": session_id}
+        if simulate_role:
+            body["simulate_role"] = simulate_role
+        if max_rows is not None:
+            body["max_rows"] = max_rows
+        if max_context_tables is not None:
+            body["max_context_tables"] = max_context_tables
+        return self._request(
+            "POST",
+            f"/api/v1/projects/{project_id}/test-chat",
+            json=body,
+            timeout=150.0,
+        )
+
+    def get_project_test_chat_history(
+        self, project_id: str, *, session_id: str = "admin_test"
+    ) -> dict[str, Any]:
+        return self._request(
+            "GET",
+            f"/api/v1/projects/{project_id}/test-chat/history",
+            params={"session_id": session_id},
+        )
+
+    def clear_project_test_chat(
+        self, project_id: str, *, session_id: str = "admin_test"
+    ) -> dict[str, Any]:
+        return self._request(
+            "DELETE",
+            f"/api/v1/projects/{project_id}/test-chat/history",
+            params={"session_id": session_id},
+        )
+
+    def get_integrations_overview(
+        self,
+        *,
+        project_id: str | None = None,
+        status_code: int | None = None,
+        error_code: str | None = None,
+    ) -> dict[str, Any]:
+        params: dict[str, Any] = {}
+        if project_id:
+            params["project_id"] = project_id
+        if status_code is not None:
+            params["status_code"] = status_code
+        if error_code:
+            params["error_code"] = error_code
+        return self._request("GET", "/api/v1/integrations/overview", params=params)
+
+    def test_public_api_readiness(
+        self, project_id: str, *, question: str | None = None
+    ) -> dict[str, Any]:
+        body: dict[str, Any] = {"question": question} if question else {}
+        return self._request(
+            "POST",
+            f"/api/v1/integrations/{project_id}/test-public-api",
+            json=body,
+            timeout=90.0,
+        )
