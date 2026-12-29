@@ -74,3 +74,51 @@ class SecretResolutionError(UDBError):
 class UnsafeSQLError(UDBError):
     code = "unsafe_sql"
     status_code = 400
+
+
+# ── Project Runtime API Error Hierarchy (stable machine-readable codes) ──
+
+
+class InvalidAPIKeyError(UDBError):
+    code = "INVALID_API_KEY"
+    status_code = 401
+
+
+class ProjectPausedError(UDBError):
+    code = "PROJECT_PAUSED"
+    status_code = 403
+
+
+class UserNotAuthorizedError(UDBError):
+    code = "USER_NOT_AUTHORIZED"
+    status_code = 403
+
+
+class SessionNotFoundError(UDBError):
+    code = "SESSION_NOT_FOUND"
+    status_code = 404
+
+
+class CatalogNotReadyError(UDBError):
+    code = "CATALOG_NOT_READY"
+    status_code = 409
+
+
+class RateLimitedError(UDBError):
+    code = "RATE_LIMITED"
+    status_code = 429
+
+
+class QueryRejectedError(UDBError):
+    code = "QUERY_REJECTED"
+    status_code = 422
+
+
+class SourceUnavailableError(UDBError):
+    code = "SOURCE_UNAVAILABLE"
+    status_code = 503
+
+
+class AIProviderUnavailableError(UDBError):
+    code = "AI_PROVIDER_UNAVAILABLE"
+    status_code = 503

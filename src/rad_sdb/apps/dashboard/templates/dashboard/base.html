@@ -5,7 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{% block title %}{{ breadcrumb }} · UDIP{% endblock %}</title>
   <script>(function(){if(localStorage.getItem("udb-theme")==="light")document.documentElement.setAttribute("data-theme","light");})();</script>
-  <link rel="stylesheet" href="/static/dashboard/styles.css?v=20261227n">
+  <link rel="stylesheet" href="/static/dashboard/styles.css?v=20261229l">
+  <link rel="stylesheet" href="/static/dashboard/projects.css?v=20261229o">
 </head>
 <body>
   <div class="app-shell">
@@ -84,6 +85,14 @@
         <a class="nav-item {% if nav_active == 'mcp' %}active{% endif %}" href="/mcp/">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8z"/></svg>
           <span>MCP Tools</span>
+        </a>
+        <a class="nav-item {% if nav_active == 'projects' %}active{% endif %}" href="/projects/">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z"/></svg>
+          <span>Projects</span>
+        </a>
+        <a class="nav-item {% if nav_active == 'integrations' %}active{% endif %}" href="/integrations/">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
+          <span>Integration</span>
         </a>
         <a class="nav-item {% if nav_active == 'review' %}active{% endif %}" href="/review/">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
@@ -221,6 +230,6 @@
     <div class="connect-sub">Setting up the read-only metadata session.</div>
   </div>
 
-  <script src="/static/dashboard/app.js?v=20261226i"></script>
+  <script src="/static/dashboard/app.js?v=20261229l"></script>
 </body>
 </html>

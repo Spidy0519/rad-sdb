@@ -9,7 +9,11 @@ import time
 
 
 def main() -> None:
+    repo_root = os.path.dirname(os.path.abspath(__file__))
+    src_dir = os.path.join(repo_root, "src")
     env = os.environ.copy()
+    existing_pp = env.get("PYTHONPATH", "")
+    env["PYTHONPATH"] = f"{src_dir}{os.pathsep}{existing_pp}" if existing_pp else src_dir
     env.setdefault("UDB_API_URL", "http://127.0.0.1:8000")
     env.setdefault("UDB_STORAGE_MODE", "in_db")
 

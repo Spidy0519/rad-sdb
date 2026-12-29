@@ -17,10 +17,11 @@ from rad_sdb.apps.worker.runner import ScanWorker
 from rad_sdb.connectors.base import SourceConnectionSpec
 from rad_sdb.connectors.registry import ConnectorRegistry
 from rad_sdb.core.config import Settings, get_settings
-from rad_sdb.core.errors import NotFoundError, UDBError, ValidationError
+from rad_sdb.core.errors import ConflictError, NotFoundError, UDBError, ValidationError
 from rad_sdb.core.ids import new_id
 from rad_sdb.core.logging import get_logger
 from rad_sdb.core.secrets import DefaultSecretResolver, SecretRef
+from rad_sdb.core.vault import SecretVault
 from rad_sdb.intelligence.context_builder import (
     SnapshotContextCache,
     build_context_packet,
@@ -36,6 +37,16 @@ from rad_sdb.reference_model.matcher import match_snapshot
 from rad_sdb.reference_model.models import MappingStatus
 from rad_sdb.reference_model.review import apply_review_decision, revalidate_mappings_for_snapshot
 from rad_sdb.storage.connection_registry import ConnectionRegistry
+from rad_sdb.storage.control_db import ControlDatabase
+from rad_sdb.storage.control_repositories import (
+    ProjectAIConfigRepository,
+    ProjectAPIKeyRepository,
+    ProjectAuditRepository,
+    ProjectLogRepository,
+    ProjectPermissionRepository,
+    ProjectRepository,
+    ProjectSessionRepository,
+)
 from rad_sdb.storage.database import MetadataDatabase
 from rad_sdb.storage.in_db_manager import (
     InDBCatalogManager,
@@ -53,6 +64,13 @@ from rad_sdb.storage.repositories import (
 )
 
 from .auth import Principal, enforce_workspace_access, get_principal, parse_token_map
+from .project_auth import (
+    ProjectRateLimiter,
+    ReplayNonceCache,
+    resolve_api_key_pepper,
+)
+from .project_routes import build_project_routers
+from .project_runtime import ProjectAIManagerPool, ProjectRuntimeContext
 from .schemas import (
     CreateSourceRequest,
     ImportReferenceModelRequest,
@@ -392,6 +410,8 @@ def create_app(
             container_obj.dispose()
         if app.state.ai_manager is not None:
             app.state.ai_manager.close()
+        app.state.project_ai_pool.close_all()
+        app.state.control_db.dispose()
 
     app = FastAPI(
         title="RAD-SDB (Universal Database Intelligence Platform)",
@@ -399,6 +419,11 @@ def create_app(
         description="Deterministic schema discovery, immutable metadata catalog, Reference Model semantics, API, SDK, MCP, and dashboard.",
         lifespan=_lifespan,
     )
+    control_db = ControlDatabase(cfg.control_db_url)
+    control_db.create_schema()
+    vault_dir = Path(cfg.secret_files_dir).resolve().parent
+    secret_vault = SecretVault(vault_dir, prefer_keyring=cfg.prefer_os_keyring)
+
     app.state.settings = cfg
     app.state.token_map = parse_token_map(cfg.api_tokens)
     app.state.container = container_obj
@@ -407,6 +432,19 @@ def create_app(
     app.state.context_cache = SnapshotContextCache()
     app.state.drift_checked_at = {}
     app.state.dashboard_wsgi = None
+    app.state.control_db = control_db
+    app.state.projects = ProjectRepository(control_db)
+    app.state.project_perms = ProjectPermissionRepository(control_db)
+    app.state.project_ai = ProjectAIConfigRepository(control_db)
+    app.state.project_keys = ProjectAPIKeyRepository(control_db)
+    app.state.project_sessions = ProjectSessionRepository(control_db)
+    app.state.project_logs = ProjectLogRepository(control_db)
+    app.state.project_audit = ProjectAuditRepository(control_db)
+    app.state.secret_vault = secret_vault
+    app.state.api_key_pepper = resolve_api_key_pepper(cfg.api_key_pepper, secret_vault)
+    app.state.project_rate_limiter = ProjectRateLimiter()
+    app.state.user_nonce_cache = ReplayNonceCache()
+    app.state.project_ai_pool = ProjectAIManagerPool(cfg, secret_vault)
 
     from fastapi.middleware.cors import CORSMiddleware
     from starlette.middleware.trustedhost import TrustedHostMiddleware
@@ -433,12 +471,37 @@ def create_app(
 
     @app.middleware("http")
     async def _normalize_mcp_slash_and_rate_limit(request: Request, call_next: Any) -> Any:
+        # Correlation request ID for tracing and audit logs
+        raw_rid = (request.headers.get("x-request-id") or "").strip()[:64]
+        req_id = raw_rid if raw_rid else new_id("req")
+        request.state.request_id = req_id
+
         # Allow Streamable HTTP clients to target either /mcp or /mcp/ without 307 redirects.
         path = request.scope.get("path") or ""
         if path == "/mcp":
             request.scope["path"] = "/mcp/"
             path = "/mcp/"
-        if path != "/healthz" and cfg.api_rate_limit_per_minute > 0:
+        # Reject oversized /v1/* request bodies before FastAPI parses JSON into memory.
+        if path.startswith("/v1/"):
+            cl_hdr = request.headers.get("content-length")
+            if cl_hdr:
+                try:
+                    if int(cl_hdr) > 1_000_000:
+                        return JSONResponse(
+                            status_code=413,
+                            headers={"X-Request-Id": req_id},
+                            content={
+                                "request_id": req_id,
+                                "error": {
+                                    "code": "PAYLOAD_TOO_LARGE",
+                                    "message": "Request body exceeds maximum size (1 MB).",
+                                },
+                            },
+                        )
+                except ValueError:
+                    pass
+        # /v1/* runtime endpoints enforce dedicated per-key/per-project rate limits instead of shared proxy IP
+        if path != "/healthz" and not path.startswith("/v1/") and cfg.api_rate_limit_per_minute > 0:
             client_host = (request.client.host if request.client else "unknown") or "unknown"
             now = time.monotonic()
             bucket = rate_buckets[client_host]
@@ -448,15 +511,19 @@ def create_app(
             if len(bucket) >= cfg.api_rate_limit_per_minute:
                 return JSONResponse(
                     status_code=429,
+                    headers={"X-Request-Id": req_id, "Retry-After": "60"},
                     content={
+                        "request_id": req_id,
                         "error": {
                             "code": "rate_limited",
                             "message": f"Rate limit exceeded ({cfg.api_rate_limit_per_minute} req/min).",
-                        }
+                        },
                     },
                 )
             bucket.append(now)
-        return await call_next(request)
+        response = await call_next(request)
+        response.headers.setdefault("X-Request-Id", req_id)
+        return response
 
     def _ai_manager(request: Request) -> Any:
         if request.app.state.ai_manager is None:
@@ -480,8 +547,17 @@ def create_app(
         return request.app.state.ai_memory
 
     @app.exception_handler(UDBError)
-    async def _handle_udb_error(_request: Request, exc: UDBError) -> JSONResponse:
-        return JSONResponse(status_code=exc.status_code, content=exc.to_dict())
+    async def _handle_udb_error(request: Request, exc: UDBError) -> JSONResponse:
+        req_id = getattr(request.state, "request_id", None)
+        headers: dict[str, str] = {}
+        if req_id:
+            headers["X-Request-Id"] = str(req_id)
+        if exc.status_code == 429 and exc.details.get("retry_after"):
+            headers["Retry-After"] = str(exc.details["retry_after"])
+        body = exc.to_dict()
+        if req_id and (request.url.path or "").startswith("/v1/"):
+            body["request_id"] = str(req_id)
+        return JSONResponse(status_code=exc.status_code, content=body, headers=headers)
 
     def _c(request: Request) -> AppContainer:
         return request.app.state.container
@@ -660,6 +736,13 @@ def create_app(
         request: Request,
         ws_id: str = Depends(_resolve_workspace),
     ) -> dict[str, Any]:
+        refs = request.app.state.projects.count_referencing_source(ws_id, source_id)
+        if refs:
+            names = ", ".join(p["name"] for p in refs[:5])
+            raise ConflictError(
+                f"Cannot delete source '{source_id}' because it is referenced by active/existing project(s): {names}.",
+                details={"project_ids": [p["id"] for p in refs]},
+            )
         c = _c(request)
         if c.storage_mode == "in_db":
             assert c.conn_registry is not None and c.in_db_manager is not None
@@ -1407,12 +1490,13 @@ def create_app(
                 store.clear_all_chat_sessions(ws_id)
         return {"source_id": src.id, "session_id": session_id, "cleared_turns": removed}
 
-    @app.post("/api/v1/sources/{source_id}/ask")
-    def ask_source(
+    def _run_ask_pipeline(
+        *,
+        request: Request,
+        ws_id: str,
         source_id: str,
         payload: dict[str, Any],
-        request: Request,
-        ws_id: str = Depends(_resolve_workspace),
+        project_ctx: ProjectRuntimeContext | None = None,
     ) -> dict[str, Any]:
         from rad_sdb.agent.executor import execute_read_only_query
         from rad_sdb.agent.memory import ConversationTurn
@@ -1421,13 +1505,17 @@ def create_app(
         question = str(payload.get("question", "")).strip()
         if not question:
             raise ValidationError("Question must not be empty.")
-        session_id = str(payload.get("session_id") or "default").strip() or "default"
+        session_id = (
+            project_ctx.internal_session_id
+            if project_ctx is not None
+            else (str(payload.get("session_id") or "default").strip() or "default")
+        )
         c = _c(request)
         s: Settings = request.app.state.settings
         src, store = _require_store_for_source(c, ws_id, source_id)
         assert store.snapshots is not None and store.ref_models is not None
 
-        explicit_snap_id = payload.get("snapshot_id")
+        explicit_snap_id = project_ctx.snapshot_id if project_ctx is not None else payload.get("snapshot_id")
         drift_checked = False
         auto_rescanned = False
         if explicit_snap_id:
@@ -1494,7 +1582,7 @@ def create_app(
                     ],
                 )
                 prior_turns = mem.get_history(ws_id, src.id, session_id)
-        mgr = _ai_manager(request)
+        mgr = project_ctx.ai_manager if project_ctx is not None else _ai_manager(request)
         ollama_opt = mgr.is_ollama_optimized()
         ol_profile = mgr.resolve_ollama_profile() if ollama_opt else None
         # Ollama processes every question independently — no prior questions, cached context, or stored templates
@@ -1524,10 +1612,15 @@ def create_app(
             if ol_profile is not None
             else (s.ollama_max_context_chars if ollama_opt else s.ai_max_context_chars)
         )
-        req_max_rows = int(payload["max_rows"]) if payload.get("max_rows") else None
+        req_max_rows = (
+            project_ctx.max_rows
+            if project_ctx is not None
+            else (int(payload["max_rows"]) if payload.get("max_rows") else None)
+        )
         if req_max_rows is not None:
             req_max_rows = max(1, min(req_max_rows, 500))
 
+        sql_policy = project_ctx.sql_policy if project_ctx is not None else None
         ranked_names: list[str] = []
         # 1. Exact whole-word table name matches in the user's question ALWAYS come first
         q_low = question.lower()
@@ -1536,6 +1629,7 @@ def create_app(
                 obj.name
                 for obj in snap.objects
                 if len(obj.name) >= 3
+                and (sql_policy is None or sql_policy.is_table_allowed(obj.name, obj.schema_name))
                 and re.search(rf"(?<![a-z0-9_]){re.escape(obj.name.lower())}(?![a-z0-9_])", q_low)
             ),
             key=lambda n: (-len(n), n),
@@ -1551,10 +1645,14 @@ def create_app(
                     ws_id, snap.id, tokens, limit=max_ctx_tables
                 )
                 for name, _score in hits:
+                    if sql_policy is not None and not sql_policy.is_table_allowed(name):
+                        continue
                     if name not in ranked_names and len(ranked_names) < max_ctx_tables:
                         ranked_names.append(name)
         # Keep tables from recent turns for non-Ollama follow-ups only
         for ft in followup_tables:
+            if sql_policy is not None and not sql_policy.is_table_allowed(ft):
+                continue
             if ft not in ranked_names and len(ranked_names) < max_ctx_tables:
                 ranked_names.append(ft)
 
@@ -1568,6 +1666,7 @@ def create_app(
             max_tables=max_ctx_tables,
             max_chars=ctx_max_chars,
             include_bridge_tables=ollama_opt,
+            sql_policy=sql_policy,
         )
         plan = plan_question(
             question=question,
@@ -1580,6 +1679,7 @@ def create_app(
             conversation_history=history_text,
             memory_turns_used=0 if ollama_opt else len(prior_turns),
             max_rows_override=req_max_rows,
+            sql_policy=sql_policy,
         )
         plan = plan.model_copy(
             update={"drift_checked": drift_checked, "auto_rescanned": auto_rescanned}
@@ -1769,6 +1869,21 @@ def create_app(
         except Exception as exc:
             final = plan.model_copy(update={"error": f"Read-only execution failed: {exc}"})
             return final.model_dump(mode="json")
+
+    @app.post("/api/v1/sources/{source_id}/ask")
+    def ask_source(
+        source_id: str,
+        payload: dict[str, Any],
+        request: Request,
+        ws_id: str = Depends(_resolve_workspace),
+    ) -> dict[str, Any]:
+        return _run_ask_pipeline(
+            request=request,
+            ws_id=ws_id,
+            source_id=source_id,
+            payload=payload,
+            project_ctx=None,
+        )
 
     def _execute_readonly_sql_impl(
         source_id: str,
@@ -2277,5 +2392,16 @@ def create_app(
             }
         except MCPCatalogError as exc:
             raise ValidationError(str(exc)) from exc
+
+    # ── Multi-Project External Integrations (Admin + /v1 Runtime) ────────
+    _proj_admin_router, _proj_runtime_router = build_project_routers(
+        require_store_for_source=_require_store_for_source,
+        list_sources_raw=_list_sources_raw,
+        get_global_ai_manager=_ai_manager,
+        run_ask_pipeline=_run_ask_pipeline,
+        get_ai_memory=_ai_memory,
+    )
+    app.include_router(_proj_admin_router)
+    app.include_router(_proj_runtime_router)
 
     return app

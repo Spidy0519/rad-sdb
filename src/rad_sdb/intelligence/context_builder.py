@@ -15,6 +15,7 @@ from rad_sdb.metadata.models import CatalogSnapshot
 from rad_sdb.reference_model.models import MappingCandidate, MappingStatus
 
 from .join_graph import GraphEdge, build_join_graph
+from .policy import ProjectSQLPolicy
 
 _TOKEN_RE = re.compile(r"[a-z0-9]+")
 _STOP_WORDS = frozenset(
@@ -195,31 +196,51 @@ def build_context_packet(
     max_tables: int = 8,
     max_chars: int = 4500,
     include_bridge_tables: bool = False,
+    sql_policy: ProjectSQLPolicy | None = None,
 ) -> MetadataContextPacket:
-    """Build a minimal-token, trusted context packet pinned to a snapshot + model version."""
+    """Build a minimal-token, trusted context packet pinned to a snapshot + model version.
+
+    When ``sql_policy`` is provided, only allowlisted tables are visible and blocked
+    columns are stripped before prompt construction.
+    """
+    if sql_policy is not None:
+        allowed_objs = tuple(
+            obj
+            for obj in snapshot.objects
+            if sql_policy.is_table_allowed(obj.name, obj.schema_name)
+        )
+        effective_snapshot = snapshot.model_copy(update={"objects": allowed_objs})
+    else:
+        effective_snapshot = snapshot
+
     approved: dict[tuple[str, str, str], MappingCandidate] = {}
     term_map: dict[str, set[str]] = {}
     for m in mappings:
         if reference_model_version_id and m.reference_model_version_id != reference_model_version_id:
             continue
         if m.status == MappingStatus.APPROVED:
+            if sql_policy is not None and (
+                not sql_policy.is_table_allowed(m.object_name, m.schema_name)
+                or m.column_name.lower() in sql_policy.blocked_columns_for(m.object_name, m.schema_name)
+            ):
+                continue
             approved[(m.schema_name, m.object_name, m.column_name)] = m
             term_map.setdefault(m.column_name.lower(), set()).add(m.concept_id)
 
     if ranked_table_names:
-        by_name = {obj.name: obj for obj in snapshot.objects}
+        by_name = {obj.name: obj for obj in effective_snapshot.objects}
         selected_objs = [by_name[n] for n in ranked_table_names if n in by_name][:max_tables]
         if not selected_objs:
-            selected_objs = _select_relevant_objects(snapshot, question, max_tables)
+            selected_objs = _select_relevant_objects(effective_snapshot, question, max_tables)
     else:
-        selected_objs = _select_relevant_objects(snapshot, question, max_tables)
+        selected_objs = _select_relevant_objects(effective_snapshot, question, max_tables)
 
-    graph = build_join_graph(snapshot)
+    graph = build_join_graph(effective_snapshot)
     selected_ids = {obj.qualified_name for obj in selected_objs}
 
     # Optional bridge-table discovery (Ollama path): include junction tables linking 2+ selected tables
     if include_bridge_tables and len(selected_objs) >= 2 and len(selected_objs) < max_tables:
-        by_qname = {obj.qualified_name: obj for obj in snapshot.objects}
+        by_qname = {obj.qualified_name: obj for obj in effective_snapshot.objects}
         adjacency: dict[str, set[str]] = {}
         for edge in graph.edges:
             if edge.from_node in selected_ids:
@@ -242,7 +263,7 @@ def build_context_packet(
 
     # 1-hop FK neighbor expansion (within budget)
     if len(selected_objs) < max_tables:
-        by_qname = {obj.qualified_name: obj for obj in snapshot.objects}
+        by_qname = {obj.qualified_name: obj for obj in effective_snapshot.objects}
         for edge in graph.edges:
             if len(selected_objs) >= max_tables:
                 break
@@ -257,8 +278,15 @@ def build_context_packet(
 
     tables: list[TrustedTableContext] = []
     for obj in selected_objs:
+        blocked_cols = (
+            sql_policy.blocked_columns_for(obj.name, obj.schema_name)
+            if sql_policy is not None
+            else frozenset()
+        )
         cols: list[TrustedColumnContext] = []
         for col in obj.columns:
+            if col.name.lower() in blocked_cols:
+                continue
             mapping = approved.get((obj.schema_name, obj.name, col.name))
             cols.append(
                 TrustedColumnContext(
@@ -285,7 +313,7 @@ def build_context_packet(
     )[:25]
     compact_ddl = format_compact_ddl(tuple(tables), relevant_joins, max_chars=max_chars)
     est_tokens = max(1, len(compact_ddl) // 4)
-    full_est_chars = sum(len(o.name) + sum(len(c.name) + 12 for c in o.columns) for o in snapshot.objects)
+    full_est_chars = sum(len(o.name) + sum(len(c.name) + 12 for c in o.columns) for o in effective_snapshot.objects)
     full_est_tokens = max(est_tokens, full_est_chars // 4)
     saved_pct = round(max(0.0, (1.0 - (est_tokens / full_est_tokens)) * 100.0), 1) if full_est_tokens else 0.0
 
@@ -300,7 +328,7 @@ def build_context_packet(
         tables=tuple(tables),
         declared_joins=relevant_joins,
         ambiguous_terms=ambiguous,
-        total_tables_in_snapshot=len(snapshot.objects),
+        total_tables_in_snapshot=len(effective_snapshot.objects),
         estimated_prompt_tokens=est_tokens,
         tokens_saved_pct=saved_pct,
         compact_ddl=compact_ddl,

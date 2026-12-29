@@ -1,0 +1,204 @@
+{% extends "dashboard/base.html" %}
+{% block content %}
+<div class="pj-wrap pj-zoho">
+  <!-- Compact Zoho-Style Top Header -->
+  <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
+    <div>
+      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+        <h1 style="margin:0;font-size:21px;font-weight:700;letter-spacing:-0.02em;color:var(--z-text);">Projects</h1>
+        <span class="pj-pill is-info">{{ summary.total_projects|default:0 }} total</span>
+      </div>
+      <div class="pj-sub-note" style="margin-top:2px;">Select a project to open its isolated workspace, manage API keys, allowed tables, AI model, and Live Chat.</div>
+    </div>
+    <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+      <a class="btn btn-sm" href="/integrations/" style="height:34px;display:inline-flex;align-items:center;">Integration Hub</a>
+      <a class="btn btn-primary btn-sm" href="/projects/new/" style="height:34px;padding:0 16px;display:inline-flex;align-items:center;">+ New Project</a>
+    </div>
+  </div>
+
+  {% if msg %}<div class="pj-notice">{{ msg }}</div>{% endif %}
+  {% if err %}<div class="pj-notice is-err">{{ err }}</div>{% endif %}
+
+  <!-- Single-Row 4-KPI Summary Strip -->
+  <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(175px,1fr));gap:10px;">
+    <div class="metric-card is-blue" style="padding:12px 15px;">
+      <div class="metric-lbl" style="margin:0 0 4px;">Total Workspaces</div>
+      <div class="metric-val" style="font-size:22px;">{{ summary.total_projects|default:0 }}</div>
+    </div>
+    <div class="metric-card is-ok" style="padding:12px 15px;">
+      <div class="metric-lbl" style="margin:0 0 4px;">Active &amp; Live</div>
+      <div class="metric-val" style="font-size:22px;color:var(--z-ok);">{{ summary.status_counts.active|default:0 }}</div>
+    </div>
+    <div class="metric-card is-blue" style="padding:12px 15px;">
+      <div class="metric-lbl" style="margin:0 0 4px;">Integration Ready</div>
+      <div class="metric-val" style="font-size:22px;color:var(--z-blue);">{{ summary.ready_projects|default:0 }}</div>
+    </div>
+    <div class="metric-card" style="padding:12px 15px;">
+      <div class="metric-lbl" style="margin:0 0 4px;">Active API Keys</div>
+      <div class="metric-val" style="font-size:22px;">{{ summary.active_keys_total|default:0 }}</div>
+    </div>
+  </div>
+
+  <!-- Unified Enterprise Directory Card (Toolbar + Table/Grid) -->
+  <section class="card" style="padding:0;overflow:hidden;">
+    <!-- Compact Single-Line Filter & View Toolbar -->
+    <div class="pj-filter-bar">
+      <form method="get" class="pj-filter-form">
+        <input class="pj-filter-search" name="q" value="{{ filters.q }}" placeholder="Search name or ID…">
+        <select class="pj-filter-select" name="status" aria-label="Status">
+          <option value="">Status: All</option>
+          <option value="active" {% if filters.status == "active" %}selected{% endif %}>Active</option>
+          <option value="draft" {% if filters.status == "draft" %}selected{% endif %}>Draft</option>
+          <option value="paused" {% if filters.status == "paused" %}selected{% endif %}>Paused</option>
+          <option value="archived" {% if filters.status == "archived" %}selected{% endif %}>Archived</option>
+        </select>
+        <select class="pj-filter-select" name="source_id" aria-label="Source">
+          <option value="">Source: All</option>
+          {% for s in nav_sources %}
+          <option value="{{ s.id }}" {% if filters.source_id == s.id %}selected{% endif %}>{{ s.name }}</option>
+          {% endfor %}
+        </select>
+        <select class="pj-filter-select" name="key_status" aria-label="API key status">
+          <option value="">Key: Any</option>
+          <option value="active" {% if filters.key_status == "active" %}selected{% endif %}>Active</option>
+          <option value="revoked" {% if filters.key_status == "revoked" %}selected{% endif %}>Revoked</option>
+          <option value="not_created" {% if filters.key_status == "not_created" %}selected{% endif %}>Not created</option>
+        </select>
+        <label class="pj-filter-check">
+          <input type="hidden" name="archived" value="0">
+          <input type="checkbox" name="archived" value="1" {% if filters.archived %}checked{% endif %}> Archived
+        </label>
+        <button class="btn btn-primary btn-sm pj-filter-btn" type="submit">Filter</button>
+        {% if filters.q or filters.status or filters.source_id or filters.key_status %}
+        <a class="btn btn-sm pj-filter-btn" href="/projects/">Clear</a>
+        {% endif %}
+      </form>
+      <div class="pj-view-toggle pj-filter-toggle">
+        <button type="button" class="pj-view-btn active" data-pj-view="table">List</button>
+        <button type="button" class="pj-view-btn" data-pj-view="cards">Grid</button>
+      </div>
+    </div>
+
+    {% if projects %}
+    <!-- Primary Default View: Clean Zoho Table -->
+    <div id="pj-table-view" class="table-wrap">
+      <table class="pj-table">
+        <thead>
+          <tr>
+            <th>Project</th>
+            <th>Source Database</th>
+            <th>AI Provider</th>
+            <th>API Key</th>
+            <th>Readiness</th>
+            <th>Status</th>
+            <th style="text-align:right;">Actions</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for p in projects %}
+          <tr>
+            <td>
+              <div style="display:flex;align-items:center;gap:10px;">
+                <span style="width:32px;height:32px;border-radius:8px;background:var(--z-blue-soft);border:1px solid var(--z-blue-border);color:var(--z-blue);display:grid;place-items:center;font-weight:700;font-size:12px;flex-shrink:0;">
+                  {{ p.name|slice:":2"|upper }}
+                </span>
+                <div style="min-width:0;">
+                  <a href="/projects/{{ p.id }}/" style="font-weight:650;font-size:13.5px;color:var(--z-text);text-decoration:none;">{{ p.name }}</a>
+                  <div style="display:flex;align-items:center;gap:5px;margin-top:1px;">
+                    <span class="mono muted" style="font-size:11px;">{{ p.id|slice:":16" }}</span>
+                    <button type="button" class="pj-copy-btn" data-copy-text="{{ p.id }}" style="height:18px;font-size:10px;padding:0 5px;">Copy</button>
+                  </div>
+                </div>
+              </div>
+            </td>
+            <td>
+              {% if p.source_name %}
+              <div style="font-weight:500;">{{ p.source_name }}</div>
+              <span class="badge badge-info" style="font-size:10px;">{{ p.source_provider }}</span>
+              {% else %}
+              <span class="muted">Not connected</span>
+              {% endif %}
+            </td>
+            <td>
+              <div class="mono" style="font-weight:600;">{{ p.ai_provider }}</div>
+              <div class="muted" style="font-size:11px;">{{ p.ai_mode }} mode</div>
+            </td>
+            <td>
+              <span class="pj-pill {% if p.key_status == 'active' %}is-ok{% elif p.key_status == 'revoked' or p.key_status == 'expired' %}is-err{% else %}is-muted{% endif %}">{{ p.key_status }}</span>
+            </td>
+            <td style="min-width:120px;">
+              <div class="pj-progress-wrap">
+                <div class="pj-progress-track">
+                  <div class="pj-progress-fill {% if p.ready_done == 5 %}is-full{% endif %}" style="width:{{ p.ready_pct }}%;"></div>
+                </div>
+                <span class="mono" style="font-size:11px;">{{ p.ready_done }}/5</span>
+              </div>
+            </td>
+            <td>
+              <span class="pj-pill {% if p.status == 'active' %}is-ok{% elif p.status == 'paused' %}is-warn{% elif p.status == 'draft' %}is-info{% else %}is-muted{% endif %}">
+                <span class="pj-dot"></span>{{ p.status }}
+              </span>
+            </td>
+            <td style="text-align:right;white-space:nowrap;">
+              <a class="btn btn-primary btn-sm" href="/projects/{{ p.id }}/">Open</a>
+              <a class="btn btn-sm" href="/projects/{{ p.id }}/?tab=chat">Chat</a>
+              <a class="btn btn-sm" href="/integrations/?project_id={{ p.id }}">API</a>
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+
+    <!-- Optional Grid View -->
+    <div id="pj-cards-view" class="pj-grid is-hidden" style="padding:14px;">
+      {% for p in projects %}
+      <article class="pj-card">
+        <div class="pj-card-head">
+          <div style="min-width:0;">
+            <a class="pj-card-title" href="/projects/{{ p.id }}/">{{ p.name }}</a>
+            <div class="mono muted" style="font-size:11px;margin-top:2px;">{{ p.id|slice:":16" }}</div>
+          </div>
+          <span class="pj-pill {% if p.status == 'active' %}is-ok{% elif p.status == 'paused' %}is-warn{% elif p.status == 'draft' %}is-info{% else %}is-muted{% endif %}">
+            <span class="pj-dot"></span>{{ p.status }}
+          </span>
+        </div>
+        <div class="pj-meta-grid">
+          <div class="pj-meta-item"><div class="pj-meta-k">Source</div><div class="pj-meta-v">{{ p.source_name|default:"Unbound" }}</div></div>
+          <div class="pj-meta-item"><div class="pj-meta-k">AI Model</div><div class="pj-meta-v mono">{{ p.ai_provider }}</div></div>
+        </div>
+        <div class="pj-progress-wrap">
+          <span>Readiness</span>
+          <div class="pj-progress-track"><div class="pj-progress-fill {% if p.ready_done == 5 %}is-full{% endif %}" style="width:{{ p.ready_pct }}%;"></div></div>
+          <span class="mono">{{ p.ready_done }}/5</span>
+        </div>
+        <div class="pj-card-foot">
+          <a class="btn btn-primary btn-sm" href="/projects/{{ p.id }}/">Open</a>
+          <a class="btn btn-sm" href="/projects/{{ p.id }}/?tab=chat">Chat</a>
+          <a class="btn btn-sm" href="/integrations/?project_id={{ p.id }}">API</a>
+        </div>
+      </article>
+      {% endfor %}
+    </div>
+
+    <!-- Subtle Status Summary Footer -->
+    <div style="padding:10px 16px;border-top:1px solid var(--z-border);background:var(--z-subtle);display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;font-size:11.5px;color:var(--z-text-muted);">
+      <div class="pj-dist-legend">
+        <span class="pj-dist-item"><span class="pj-dist-swatch" style="background:#16a34a;"></span>Active: {{ summary.status_counts.active|default:0 }}</span>
+        <span class="pj-dist-item"><span class="pj-dist-swatch" style="background:#2563eb;"></span>Draft: {{ summary.status_counts.draft|default:0 }}</span>
+        <span class="pj-dist-item"><span class="pj-dist-swatch" style="background:#d97706;"></span>Paused: {{ summary.status_counts.paused|default:0 }}</span>
+        <span class="pj-dist-item"><span class="pj-dist-swatch" style="background:#94a3b8;"></span>Archived: {{ summary.status_counts.archived|default:0 }}</span>
+      </div>
+      <span>Avg latency: <strong class="mono">{{ summary.avg_latency_ms|default:0 }}ms</strong> · Requests: <strong class="mono">{{ summary.recent_requests_count|default:0 }}</strong></span>
+    </div>
+    {% else %}
+    <div class="empty-state" style="padding:36px 16px;">
+      <div class="empty-state-title">No projects match your filter</div>
+      <div class="empty-state-sub">Create a new project workspace or clear your filters to view existing projects.</div>
+      <a class="btn btn-primary btn-sm" href="/projects/new/" style="margin-top:10px;">+ New Project</a>
+    </div>
+    {% endif %}
+  </section>
+</div>
+<script src="/static/dashboard/projects.js?v=20261229e"></script>
+{% endblock %}

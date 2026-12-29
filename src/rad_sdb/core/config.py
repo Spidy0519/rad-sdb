@@ -106,6 +106,39 @@ class Settings(BaseSettings):
         default=".udb/ai_providers.json",
         description="Non-secret JSON file persisting connected AI providers, order, and failover.",
     )
+    # Multi-project external integration control plane settings
+    control_db_url: str = Field(
+        default="sqlite:///./.udb/control.db",
+        description="Central control plane DB URL for projects, API key hashes, policies, and audit logs (never writes into customer DBs).",
+    )
+    api_key_pepper: str = Field(
+        default="",
+        description="Optional server-side HMAC pepper for project API key hashes (auto-generated in SecretVault if unset).",
+    )
+    project_default_rpm: int = Field(
+        default=60,
+        ge=1,
+        le=10000,
+        description="Default per-project/per-key rate limit (requests/minute) for /v1 runtime routes.",
+    )
+    project_max_response_bytes: int = Field(
+        default=2_000_000,
+        ge=10_000,
+        le=50_000_000,
+        description="Maximum serialized JSON response size (bytes) for /v1/chat/completions.",
+    )
+    project_stream_max_seconds: float = Field(
+        default=120.0,
+        ge=5.0,
+        le=600.0,
+        description="Maximum duration (seconds) for SSE streams on /v1/chat/completions.",
+    )
+    project_request_retention_days: int = Field(
+        default=30,
+        ge=1,
+        le=3650,
+        description="Retention window (days) for project_request_logs rows.",
+    )
     # Opt-in native Ollama /api/chat performance path (applies ONLY when provider == 'ollama')
     ollama_optimize_enabled: bool = Field(
         default=True,

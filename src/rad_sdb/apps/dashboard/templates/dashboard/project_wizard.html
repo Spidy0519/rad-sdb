@@ -1,0 +1,51 @@
+{% extends "dashboard/base.html" %}
+{% block content %}
+<div class="page-header">
+  <h1 class="page-title">Add Project</h1>
+  <p class="page-subtitle">Create a new external software integration bound to an existing database source. RAD generates an immutable server-side Project ID.</p>
+</div>
+
+{% if err %}<div class="card" style="border-color:#e5534b;color:#ff8b85;margin-bottom:14px;">{{ err }}</div>{% endif %}
+
+<section class="card" style="max-width:720px;">
+  <form method="post" action="/projects/new/">
+    {% csrf_token %}
+    <label class="field">Project Name (required)
+      <input name="name" required maxlength="200" placeholder="e.g. ERP Production Assistant">
+    </label>
+    <label class="field">Description
+      <input name="description" maxlength="500" placeholder="Optional summary of the connected application">
+    </label>
+    <label class="field">External Customer / App Reference
+      <input name="external_ref" maxlength="200" placeholder="e.g. acme-erp-prod">
+    </label>
+    <label class="field">Database Source (existing RAD-SDB source)
+      <select name="source_id">
+        <option value="">— Bind later —</option>
+        {% for s in nav_sources %}
+        <option value="{{ s.id }}">{{ s.name }} ({{ s.provider }} · {{ s.database_name }})</option>
+        {% endfor %}
+      </select>
+    </label>
+    <div class="muted" style="font-size:12px;margin:-6px 0 12px;">
+      Need a new database source? <a href="/connections/">Add it in Connections</a> first, then return here.
+    </div>
+    <label class="field">AI Configuration Mode
+      <select name="inherit_global_ai">
+        <option value="1" selected>Inherit global RAD-SDB default AI provider (changes to global settings affect this project)</option>
+        <option value="0">Configure a project-specific AI provider &amp; credential</option>
+      </select>
+    </label>
+    <label class="field">End-User Identity Trust Mode
+      <select name="trust_mode">
+        <option value="shared_project" selected>Shared project access (same permissions for all callers using the project key)</option>
+        <option value="signed_hmac">Signed HMAC end-user assertion (verify user_id + role via project signing secret)</option>
+      </select>
+    </label>
+    <div style="display:flex;gap:10px;margin-top:16px;">
+      <button class="btn btn-primary" type="submit">Create Project Draft</button>
+      <a class="btn" href="/projects/">Cancel</a>
+    </div>
+  </form>
+</section>
+{% endblock %}

@@ -11,6 +11,7 @@ from typing import Any
 from pydantic import BaseModel, Field
 
 from rad_sdb.intelligence.context_builder import MetadataContextPacket
+from rad_sdb.intelligence.policy import ProjectSQLPolicy
 from rad_sdb.metadata.models import CatalogSnapshot
 
 from .providers import HotSwapAIManager
@@ -95,6 +96,11 @@ _SECURITY_REJECTION_MARKERS = (
     "permission",
     "unauthorized",
     "read-only",
+    "project policy",
+    "not permitted",
+    "system catalog",
+    "blocked by project",
+    "denies all tables",
 )
 _RETRYABLE_SQL_MARKERS = (
     "sql ast parse error",
@@ -513,10 +519,18 @@ def _check_ambiguity(question: str, context: MetadataContextPacket) -> tuple[str
     return None
 
 
-def _builtin_plan_sql(question: str, snapshot: CatalogSnapshot) -> tuple[str, list[str]]:
+def _builtin_plan_sql(
+    question: str, snapshot: CatalogSnapshot, *, explicit_cols: bool = False
+) -> tuple[str, list[str]]:
     """Deterministic zero-key SQL planner grounded in the pinned snapshot structure."""
     q = question.lower()
     tables = {o.name.lower(): o for o in snapshot.objects if o.object_type.value == "table"}
+
+    def _select_list(tbl_name: str) -> str:
+        if not explicit_cols:
+            return "*"
+        cols = [c.name for c in tables[tbl_name].columns]
+        return ", ".join(cols) if cols else "*"
 
     if "list" in q and "table" in q:
         return (
@@ -569,14 +583,14 @@ def _builtin_plan_sql(question: str, snapshot: CatalogSnapshot) -> tuple[str, li
     for tname in sorted(tables):
         if tname in q:
             return (
-                f"SELECT * FROM {tname}",
+                f"SELECT {_select_list(tname)} FROM {tname}",
                 [f"Matched table '{tname}' in pinned snapshot."],
             )
 
     first = next(iter(sorted(tables)), None)
     if first:
         return (
-            f"SELECT * FROM {first}",
+            f"SELECT {_select_list(first)} FROM {first}",
             [f"Defaulted to previewing first table '{first}' (switch to a live AI provider for open-ended SQL)."],
         )
     return "", ["No tables found in pinned snapshot."]
@@ -640,6 +654,7 @@ def plan_question(
     conversation_history: str = "",
     memory_turns_used: int = 0,
     max_rows_override: int | None = None,
+    sql_policy: ProjectSQLPolicy | None = None,
 ) -> AgentAnswer:
     """Plan and AST-validate a read-only SQL query using the active hot-swapped AI provider."""
     t0 = time.perf_counter()
@@ -712,7 +727,23 @@ def plan_question(
     effective_max_rows = max(1, min(int(max_rows_override), 500)) if max_rows_override else cfg.max_rows
 
     if llm is None:
-        candidate_sql, extra_steps = _builtin_plan_sql(question, snapshot)
+        if sql_policy is not None:
+            filtered_objs = []
+            for o in snapshot.objects:
+                if not sql_policy.is_table_allowed(o.name, o.schema_name):
+                    continue
+                blocked = sql_policy.blocked_columns_for(o.name, o.schema_name)
+                if blocked:
+                    o = o.model_copy(
+                        update={"columns": tuple(c for c in o.columns if c.name.lower() not in blocked)}
+                    )
+                filtered_objs.append(o)
+            plan_snapshot = snapshot.model_copy(update={"objects": tuple(filtered_objs)})
+        else:
+            plan_snapshot = snapshot
+        candidate_sql, extra_steps = _builtin_plan_sql(
+            question, plan_snapshot, explicit_cols=(sql_policy is not None)
+        )
         raw_prompt_chars = len(question)
         raw_output_chars = len(candidate_sql)
         steps.append(f"Stage 1 (Normalize): \"{normalized_q}\"")
@@ -946,6 +977,7 @@ def plan_question(
         snapshot,
         dialect=dialect,
         max_rows=effective_max_rows,
+        sql_policy=sql_policy,
     )
     # Bounded 1-shot SQL correction retry strictly for Ollama syntax / unknown-column errors
     if (
@@ -984,6 +1016,7 @@ def plan_question(
                     snapshot,
                     dialect=dialect,
                     max_rows=effective_max_rows,
+                    sql_policy=sql_policy,
                 )
         except Exception as exc:
             steps.append(f"SQL correction retry failed: {exc}")

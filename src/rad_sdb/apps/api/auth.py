@@ -56,6 +56,12 @@ def get_principal(
     token_map: dict[str, Principal] = request.app.state.token_map
     settings = request.app.state.settings
     if not token_map:
+        if authorization and authorization.lower().startswith("bearer "):
+            maybe_key = authorization.split(" ", 1)[1].strip()
+            if maybe_key.startswith("rad_pk_"):
+                raise UnauthorizedError(
+                    "Project runtime API keys cannot access administrative endpoints."
+                )
         if settings.environment.lower() == "prod" or not settings.allow_local_no_auth:
             raise UnauthorizedError(
                 "API authentication is required (configure UDB_API_TOKENS or set UDB_ALLOW_LOCAL_NO_AUTH=true for local dev)."
@@ -70,6 +76,10 @@ def get_principal(
     if not authorization or not authorization.lower().startswith("bearer "):
         raise UnauthorizedError("Missing or malformed Bearer Authorization header.")
     token = authorization.split(" ", 1)[1].strip()
+    if token.startswith("rad_pk_"):
+        raise UnauthorizedError(
+            "Project runtime API keys cannot access administrative endpoints."
+        )
     principal = authenticate_token(token_map, token)
     if principal is None:
         raise UnauthorizedError("Invalid API token.")
