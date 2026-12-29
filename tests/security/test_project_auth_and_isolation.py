@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import secrets
 import sqlite3
 import time
 from datetime import UTC, datetime, timedelta
@@ -43,7 +44,7 @@ def _make_app(tmp_path: Path, *, admin_token: str | None = None) -> tuple[TestCl
         """,
     )
     api_tokens = (
-        json.dumps({"adm_secret_123": {"user_id": "admin1", "workspace_ids": ["ws_default"], "roles": ["admin"]}})
+        json.dumps({admin_token: {"user_id": "admin1", "workspace_ids": ["ws_default"], "roles": ["admin"]}})
         if admin_token
         else ""
     )
@@ -79,8 +80,9 @@ def _setup_source(client: TestClient, name: str, db_path: Path, headers: dict[st
 
 
 def test_full_multi_project_isolation_keys_and_streaming(tmp_path: Path) -> None:
-    client, db_a, db_b = _make_app(tmp_path, admin_token="adm_secret_123")
-    adm = {"Authorization": "Bearer adm_secret_123"}
+    admin_tok = secrets.token_urlsafe(18)
+    client, db_a, db_b = _make_app(tmp_path, admin_token=admin_tok)
+    adm = {"Authorization": f"Bearer {admin_tok}"}
 
     src_a, snap_a = _setup_source(client, "App A DB", db_a, adm)
     src_b, snap_b = _setup_source(client, "App B DB", db_b, adm)
@@ -242,9 +244,10 @@ def test_signed_hmac_user_identity_and_shared_source_isolation(tmp_path: Path) -
         "/api/v1/projects",
         json={"name": "HMAC Project", "source_id": src_a, "active_snapshot_id": snap_a},
     ).json()
+    sig_secret = secrets.token_urlsafe(18)
     client.patch(
         f"/api/v1/projects/{proj['id']}",
-        json={"trust_mode": "signed_hmac", "user_signing_secret": "sig_secret_xyz"},
+        json={"trust_mode": "signed_hmac", "user_signing_secret": sig_secret},
     )
     client.put(
         f"/api/v1/projects/{proj['id']}/permissions",
@@ -267,7 +270,7 @@ def test_signed_hmac_user_identity_and_shared_source_isolation(tmp_path: Path) -
 
     # Valid signed assertion succeeds
     ts = int(time.time())
-    sig = sign_user_assertion("sig_secret_xyz", user_id="u42", role="viewer", timestamp=ts, nonce="n1")
+    sig = sign_user_assertion(sig_secret, user_id="u42", role="viewer", timestamp=ts, nonce="n1")
     ok_headers = {
         "Authorization": f"Bearer {key}",
         "X-RAD-User-Id": "u42",
@@ -292,7 +295,7 @@ def test_signed_hmac_user_identity_and_shared_source_isolation(tmp_path: Path) -
     assert replay.status_code == 403
 
     # Unknown role denied (fail-closed)
-    sig_bad_role = sign_user_assertion("sig_secret_xyz", user_id="u42", role="hacker", timestamp=ts, nonce="n2")
+    sig_bad_role = sign_user_assertion(sig_secret, user_id="u42", role="hacker", timestamp=ts, nonce="n2")
     denied = client.post(
         "/v1/chat/completions",
         headers={
@@ -309,7 +312,7 @@ def test_signed_hmac_user_identity_and_shared_source_isolation(tmp_path: Path) -
     assert denied.json()["error"]["code"] == "USER_NOT_AUTHORIZED"
 
     # Empty role with signed_hmac when role policies exist MUST fail closed
-    sig_empty_role = sign_user_assertion("sig_secret_xyz", user_id="u42", role="", timestamp=ts, nonce="n3")
+    sig_empty_role = sign_user_assertion(sig_secret, user_id="u42", role="", timestamp=ts, nonce="n3")
     empty_role_resp = client.post(
         "/v1/chat/completions",
         headers={
