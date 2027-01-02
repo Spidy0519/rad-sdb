@@ -132,6 +132,12 @@ def test_custom_db_url_parsing_and_end_to_end_test_config(tmp_path: Path) -> Non
     assert "P@ss#word" not in parsed["masked_url"]
     assert "***" in parsed["masked_url"]
 
+    # Cross-platform SQLite URL parsing: preserve POSIX absolute leading '/'
+    assert parse_custom_db_url("sqlite:////tmp/rad_demo.db")["database_name"] == "/tmp/rad_demo.db"
+    assert parse_custom_db_url("sqlite:///C:/tmp/rad_demo.db")["database_name"] == "C:/tmp/rad_demo.db"
+    assert parse_custom_db_url("sqlite:///./rel_demo.db")["database_name"] == "./rel_demo.db"
+    assert parse_custom_db_url("sqlite:///:memory:")["database_name"] == ":memory:"
+
     for bad_url in (
         "",
         "file:///etc/passwd",

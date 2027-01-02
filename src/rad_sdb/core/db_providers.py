@@ -490,7 +490,14 @@ def parse_custom_db_url(raw_url: str) -> dict[str, Any]:
 
     if engine_family in ("sqlite", "duckdb"):
         rest = clean.split("://", 1)[1]
-        db_path = unquote(rest).lstrip("/") if clean.startswith(f"{scheme_raw}:///") else unquote(rest)
+        raw_path = unquote(rest)
+        if clean.startswith(f"{scheme_raw}:///") and raw_path.startswith("/"):
+            # Strip ONLY the single SQLAlchemy URI separator slash so POSIX absolute
+            # paths (sqlite:////tmp/db.sqlite -> /tmp/db.sqlite) stay absolute while
+            # Windows paths (sqlite:///C:/db.sqlite -> C:/db.sqlite) lose the leading '/'.
+            db_path = raw_path[1:]
+        else:
+            db_path = raw_path
         if not db_path:
             raise ValueError(f"{engine_family} URL must specify a database file path.")
         return {
