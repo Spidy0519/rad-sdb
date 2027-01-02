@@ -6,11 +6,40 @@ from collections.abc import Generator
 from contextlib import contextmanager
 from pathlib import Path
 
-from sqlalchemy import Engine, create_engine, event
+from sqlalchemy import Engine, create_engine, event, inspect, text
 from sqlalchemy.engine import URL, make_url
 from sqlalchemy.orm import Session, sessionmaker
 
 from .base import Base
+
+_CHAT_SESSION_OPTIONAL_COLUMNS: tuple[tuple[str, str], ...] = (
+    ("project_id", "VARCHAR(64) NOT NULL DEFAULT ''"),
+    ("user_id", "VARCHAR(128) NOT NULL DEFAULT '_admin'"),
+    ("external_session_id", "VARCHAR(128) NOT NULL DEFAULT ''"),
+    ("status", "VARCHAR(32) NOT NULL DEFAULT 'active'"),
+    ("message_count", "INTEGER NOT NULL DEFAULT 0"),
+    ("last_message_preview", "VARCHAR(500) NOT NULL DEFAULT ''"),
+    ("last_message_at", "DATETIME"),
+)
+
+_CHAT_TURN_OPTIONAL_COLUMNS: tuple[tuple[str, str], ...] = (
+    ("project_id", "VARCHAR(64) NOT NULL DEFAULT ''"),
+    ("user_id", "VARCHAR(128) NOT NULL DEFAULT '_admin'"),
+    ("external_session_id", "VARCHAR(128) NOT NULL DEFAULT ''"),
+    ("seq", "INTEGER NOT NULL DEFAULT 0"),
+    ("idempotency_key", "VARCHAR(128)"),
+    ("assistant_content", "TEXT"),
+    ("table_meta_json", "TEXT"),
+    ("trace_json", "TEXT"),
+)
+
+
+def _mssql_or_pg_ddl(dialect: str, col_ddl: str) -> str:
+    if dialect == "postgresql":
+        return col_ddl.replace("DATETIME", "TIMESTAMPTZ")
+    if dialect == "mssql":
+        return col_ddl.replace("DATETIME", "DATETIME2").replace("TEXT", "NVARCHAR(MAX)")
+    return col_ddl
 
 
 def _coerce_url(db_url: str | URL) -> URL:
@@ -58,10 +87,29 @@ class MetadataDatabase:
         )
 
     def create_schema(self) -> None:
-        """Create tables (used in local dev/tests; production uses Alembic)."""
+        """Create tables idempotently and apply safe additive memory-column upgrades."""
         from . import models as _models  # noqa: F401
 
         Base.metadata.create_all(self.engine)
+        self._ensure_columns("_udb_chat_sessions", _CHAT_SESSION_OPTIONAL_COLUMNS)
+        self._ensure_columns("_udb_chat_turns", _CHAT_TURN_OPTIONAL_COLUMNS)
+
+    def _ensure_columns(self, table_name: str, columns: tuple[tuple[str, str], ...]) -> None:
+        insp = inspect(self.engine)
+        if not insp.has_table(table_name):
+            return
+        existing = {col["name"] for col in insp.get_columns(table_name)}
+        missing = [(name, ddl) for name, ddl in columns if name not in existing]
+        if not missing:
+            return
+        dialect = self.engine.dialect.name
+        with self.engine.begin() as conn:
+            for col_name, raw_ddl in missing:
+                ddl = _mssql_or_pg_ddl(dialect, raw_ddl)
+                if dialect == "mssql":
+                    conn.execute(text(f"ALTER TABLE {table_name} ADD {col_name} {ddl}"))
+                else:
+                    conn.execute(text(f"ALTER TABLE {table_name} ADD COLUMN {col_name} {ddl}"))
 
     @contextmanager
     def session(self) -> Generator[Session, None, None]:

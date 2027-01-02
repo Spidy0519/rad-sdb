@@ -54,6 +54,8 @@ uv run rad
 
 > **Security tip:** Connect with a **read-only database user** (`SELECT`-only on business tables). If you cannot grant `CREATE TABLE` for `_udb_*` / `udb_meta`, run with `UDB_STORAGE_MODE=separate` so metadata stays inside `~/.rad/metadata.db` (or `UDB_METADATA_DB_URL`).
 
+> **Expanded Providers & Custom Connections:** See [Database Connection & Provider Guide](database-connections.md) for all 30 supported databases (MariaDB, Neon, Supabase, RDS, Aurora, Cloud SQL, AlloyDB, Azure SQL/PG/MySQL, PlanetScale, CockroachDB, TiDB, DuckDB, Snowflake, Databricks, BigQuery, Redshift, ClickHouse, Trino, Presto, Oracle, Db2, Firebird, SAP HANA, Teradata) plus Custom URL / Manual connections.
+
 Press **`Ctrl+C`** to stop the server.
 
 ---
@@ -119,7 +121,7 @@ Open **`http://127.0.0.1:8080/connections/`** (or click **`+ Add Connection`** i
 
 ```mermaid
 flowchart TD
-    Q["1. User asks question\n(e.g. 'find student details for STU-001')"]
+    Q["1. User asks question\n(e.g. 'HREM-2026-00892 find full details')"]
     PIN["2. Pin snapshot_id + approved Reference Model version"]
     PRUNE["3. Relevant-Table Context Pruning\nRanks tables & columns for the question\n(top 12 tables + only their FK joins — prevents 528-table timeouts)"]
     AMB{"4. Ambiguous bare term?\n(e.g. 'grade' / 'class')"}

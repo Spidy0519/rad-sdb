@@ -86,10 +86,6 @@ class ProjectRateLimiter:
         now = time.monotonic()
         cutoff = now - 60.0
         with self._lock:
-            if len(self._buckets) > 5000:
-                stale = [k for k, q in self._buckets.items() if not q or q[-1] < cutoff]
-                for k in stale:
-                    self._buckets.pop(k, None)
             dq = self._buckets[bucket_key]
             while dq and dq[0] < cutoff:
                 dq.popleft()
@@ -233,6 +229,9 @@ def authenticate_project_key(
 
     ALWAYS requires a valid ``rad_pk_...`` key — never falls back to local no-auth.
     """
+    key_repo = request.app.state.project_keys
+    proj_repo = request.app.state.projects
+    pepper: bytes = request.app.state.api_key_pepper
     limiter: ProjectRateLimiter = request.app.state.project_rate_limiter
     vault: SecretVault = request.app.state.secret_vault
     nonce_cache: ReplayNonceCache = request.app.state.user_nonce_cache
@@ -254,12 +253,14 @@ def authenticate_project_key(
     raw_key = authorization.split(" ", 1)[1].strip()
     prefix = extract_key_prefix(raw_key)
     if prefix is None:
+        if raw_key.startswith(KEY_HEADER_PREFIX) and len(raw_key.split("_")) == 3:
+            _reject_invalid_key(
+                "Invalid project API key format: that is a key prefix only (not the full secret). "
+                "In RAD-SDB → Projects → API Keys, click 'Rotate (Show Full Key)' and copy the full "
+                "rad_pk_<prefix>_<secret> key from the banner."
+            )
         _reject_invalid_key("Invalid project API key format.")
     assert prefix is not None
-
-    key_repo = request.app.state.project_keys
-    proj_repo = request.app.state.projects
-    pepper: bytes = request.app.state.api_key_pepper
 
     key_row = key_repo.get_by_prefix_raw(prefix)
     if key_row is None:
@@ -360,4 +361,26 @@ def get_project_read_principal(
         authorization=authorization,
         required_scope="chat",
         skip_user_identity=True,
+    )
+
+
+def get_project_session_principal(
+    request: Request,
+    authorization: str | None = Header(default=None),
+    x_rad_user_id: str | None = Header(default=None),
+    x_rad_user_role: str | None = Header(default=None),
+    x_rad_user_timestamp: str | None = Header(default=None),
+    x_rad_user_nonce: str | None = Header(default=None),
+    x_rad_user_signature: str | None = Header(default=None),
+) -> ProjectPrincipal:
+    """For ``/v1/sessions*`` endpoints: strictly enforces user identity in ``signed_hmac`` mode."""
+    return authenticate_project_key(
+        request,
+        authorization=authorization,
+        required_scope="chat",
+        header_user_id=x_rad_user_id,
+        header_role=x_rad_user_role,
+        header_timestamp=x_rad_user_timestamp,
+        header_nonce=x_rad_user_nonce,
+        header_signature=x_rad_user_signature,
     )

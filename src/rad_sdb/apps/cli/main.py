@@ -108,7 +108,7 @@ def _serve_single_port(*, host: str, port: int, no_browser: bool, port_explicit:
         allowed_hosts.add(host)
 
     cfg = Settings(
-        storage_mode=os.environ.get("UDB_STORAGE_MODE", "in_db"),
+        storage_mode=os.environ.get("UDB_STORAGE_MODE", "separate"),
         connections_registry_path=str(rad_home / "connections.json"),
         ai_env_path=str(env_path),
         ai_config_path=str(rad_home / "ai_providers.json"),

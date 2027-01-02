@@ -2278,6 +2278,7 @@ html:not([data-theme="light"]) .cui-shell {
   });
   document.getElementById("btn-header-new-chat")?.addEventListener("click", () => startNewChat());
   document.getElementById("btn-header-clear-chat")?.addEventListener("click", () => startNewChat());
+  document.getElementById("btn-clear-all-chats")?.addEventListener("click", () => clearAllBtn?.click());
 
   form.addEventListener("submit", (e) => {
     e.preventDefault();

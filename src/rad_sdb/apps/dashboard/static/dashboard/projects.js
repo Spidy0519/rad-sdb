@@ -68,12 +68,280 @@
     }
   });
 
-  // Inline API Key Edit / Rename row toggle
+  // Stripe / Gemini-style API Key Management modals, toast, search/filter/sort
+  let pjkToastTimer = null;
+  const showPjkToast = (msg) => {
+    const t = document.getElementById("pjk-toast");
+    if (!t) return;
+    t.textContent = msg;
+    t.classList.add("show");
+    clearTimeout(pjkToastTimer);
+    pjkToastTimer = setTimeout(() => t.classList.remove("show"), 2400);
+  };
+  const copyPjkText = (txt, label) => {
+    if (!txt) return;
+    const done = () => showPjkToast(label || "Copied to clipboard");
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(txt).then(done).catch(done);
+    } else {
+      const ta = document.createElement("textarea");
+      ta.value = txt;
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand("copy");
+      document.body.removeChild(ta);
+      done();
+    }
+  };
+  // Portal API key modals & toast straight to document.body so NO parent overflow/stacking context traps them
+  const portalPjkModals = () => {
+    document.querySelectorAll(".pjk-modal-backdrop, #pjk-toast").forEach((node) => {
+      if (node.parentElement !== document.body) {
+        document.body.appendChild(node);
+      }
+    });
+    syncBodyScrollLock();
+  };
+  const syncBodyScrollLock = () => {
+    const anyOpen = Boolean(document.querySelector(".pjk-modal-backdrop.open:not([hidden])"));
+    document.body.classList.toggle("pjk-modal-open", anyOpen);
+  };
+  const openPjkModal = (id) => {
+    document.querySelectorAll(".pjk-modal-backdrop.open").forEach((m) => {
+      if (m.id !== id) {
+        m.classList.remove("open");
+        m.hidden = true;
+      }
+    });
+    const el = document.getElementById(id);
+    if (el) {
+      el.hidden = false;
+      el.classList.add("open");
+    }
+    syncBodyScrollLock();
+  };
+  const closePjkModal = (id) => {
+    const el = document.getElementById(id);
+    if (el) {
+      el.classList.remove("open");
+      el.hidden = true;
+    }
+    syncBodyScrollLock();
+  };
+  portalPjkModals();
+  const openConfirmModal = ({ action, keyId, title, msg, label, danger }) => {
+    const cm = document.getElementById("pjk-confirm-modal");
+    if (!cm) return;
+    document.getElementById("pjk-confirm-action-input").value = action;
+    document.getElementById("pjk-confirm-key-id-input").value = keyId;
+    document.getElementById("pjk-confirm-title").textContent = title;
+    document.getElementById("pjk-confirm-msg").textContent = msg;
+    const submitBtn = document.getElementById("pjk-confirm-submit-btn");
+    submitBtn.textContent = label || "Confirm";
+    submitBtn.className = danger ? "btn btn-danger pjk-btn" : "btn btn-primary pjk-btn";
+    openPjkModal("pjk-confirm-modal");
+  };
+
+  // Toggle custom expiration date pickers
+  const bindExpPicker = (selId, dateId) => {
+    const sel = document.getElementById(selId);
+    const dt = document.getElementById(dateId);
+    if (!sel || !dt) return;
+    sel.addEventListener("change", () => {
+      const isCustom = sel.value === "custom";
+      dt.style.display = isCustom ? "block" : "none";
+      dt.required = isCustom;
+    });
+  };
+  bindExpPicker("pjk-create-exp-mode", "pjk-create-exp-date");
+  bindExpPicker("pjk-edit-exp-mode", "pjk-edit-exp-date");
+
+  // Search, status filter, sort on API keys table
+  const pjkSearch = document.getElementById("pjk-search-input");
+  const pjkSort = document.getElementById("pjk-sort-select");
+  const pjkTbody = document.getElementById("pjk-keys-tbody");
+  let pjkStatusFilter = "all";
+  const applyPjkFilters = () => {
+    if (!pjkTbody) return;
+    const q = (pjkSearch?.value || "").trim().toLowerCase();
+    const rows = Array.from(pjkTbody.querySelectorAll(".pjk-key-row-item"));
+    let visible = 0;
+    rows.forEach((r) => {
+      const stOk = pjkStatusFilter === "all" || r.getAttribute("data-key-status") === pjkStatusFilter;
+      const qOk = !q || (r.getAttribute("data-search") || "").includes(q);
+      const show = stOk && qOk;
+      r.style.display = show ? "" : "none";
+      if (show) visible += 1;
+    });
+    const sortMode = pjkSort?.value || "newest";
+    rows.sort((a, b) => {
+      if (sortMode === "name") return (a.getAttribute("data-key-name") || "").localeCompare(b.getAttribute("data-key-name") || "");
+      const da = a.getAttribute("data-key-created") || "";
+      const db = b.getAttribute("data-key-created") || "";
+      return sortMode === "oldest" ? da.localeCompare(db) : db.localeCompare(da);
+    });
+    rows.forEach((r) => pjkTbody.appendChild(r));
+    const nm = document.getElementById("pjk-no-match");
+    if (nm) nm.classList.toggle("is-hidden", rows.length === 0 || visible > 0);
+  };
+  pjkSearch?.addEventListener("input", applyPjkFilters);
+  pjkSort?.addEventListener("change", applyPjkFilters);
+
   document.addEventListener("click", (e) => {
-    const btn = e.target.closest("[data-toggle-edit-key]");
-    if (!btn) return;
-    const row = document.getElementById("pjk-edit-" + btn.getAttribute("data-toggle-edit-key"));
-    if (row) row.classList.toggle("open");
+    // Open Create API Key modal
+    if (e.target.closest("#pjk-open-create-btn, [data-pjk-trigger-create]")) {
+      openPjkModal("pjk-create-modal");
+      return;
+    }
+    // Status filter pills
+    const fp = e.target.closest("[data-pjk-status-filter]");
+    if (fp) {
+      pjkStatusFilter = fp.getAttribute("data-pjk-status-filter") || "all";
+      document.querySelectorAll("[data-pjk-status-filter]").forEach((x) => x.classList.toggle("active", x === fp));
+      applyPjkFilters();
+      return;
+    }
+    // Copy buttons with toast
+    const copyBtn = e.target.closest("[data-pjk-copy]");
+    if (copyBtn) {
+      copyPjkText(copyBtn.getAttribute("data-pjk-copy") || "", "Copied to clipboard");
+      return;
+    }
+    // Close modal (and clear one-time secret from DOM on dismissal!)
+    const closeBtn = e.target.closest("[data-pjk-close]");
+    if (closeBtn) {
+      const clearId = closeBtn.getAttribute("data-pjk-clear-secret");
+      if (clearId) {
+        const inp = document.getElementById(clearId);
+        if (inp) inp.value = "";
+      }
+      closePjkModal(closeBtn.getAttribute("data-pjk-close"));
+      return;
+    }
+    if (e.target.classList && e.target.classList.contains("pjk-modal-backdrop")) {
+      if (e.target.id === "pjk-created-modal") {
+        const inp = document.getElementById("pjk-once-secret-input");
+        if (inp) inp.value = "";
+      }
+      closePjkModal(e.target.id);
+      return;
+    }
+    const tog = e.target.closest("[data-pjk-toggle-secret]");
+    if (tog) {
+      const inp = document.getElementById(tog.getAttribute("data-pjk-toggle-secret"));
+      if (!inp) return;
+      const show = inp.type === "password";
+      inp.type = show ? "text" : "password";
+      tog.textContent = show ? "Hide" : "Show";
+      return;
+    }
+    // Confirmation modal triggers (table row Rotate / Revoke / Delete)
+    const cf = e.target.closest("[data-pjk-confirm-action]");
+    if (cf) {
+      openConfirmModal({
+        action: cf.getAttribute("data-pjk-confirm-action") || "",
+        keyId: cf.getAttribute("data-pjk-confirm-key-id") || "",
+        title: cf.getAttribute("data-pjk-confirm-title") || "Confirm Action",
+        msg: cf.getAttribute("data-pjk-confirm-msg") || "",
+        label: cf.getAttribute("data-pjk-confirm-label") || "Confirm",
+        danger: cf.getAttribute("data-pjk-confirm-danger") === "1",
+      });
+      return;
+    }
+    // Open Edit API Key modal (non-secret metadata only)
+    const editBtn = e.target.closest("[data-open-edit-key]");
+    if (!editBtn) return;
+    const modal = document.getElementById("pjk-edit-modal");
+    if (!modal) return;
+    const keyId = editBtn.getAttribute("data-open-edit-key") || "";
+    const keyName = editBtn.getAttribute("data-key-name") || "";
+    const keyPrefix = editBtn.getAttribute("data-key-prefix") || "";
+    const status = editBtn.getAttribute("data-key-status") || "active";
+    const scopes = (editBtn.getAttribute("data-key-scopes") || "chat").split(",").map((s) => s.trim());
+
+    document.getElementById("pjk-edit-key-id").value = keyId;
+    document.getElementById("pjk-edit-name").value = keyName;
+    document.getElementById("pjk-edit-rpm").value = editBtn.getAttribute("data-key-rpm") || "";
+    document.getElementById("pjk-edit-masked-key").value = keyPrefix + "_••••••••••••••••";
+    document.getElementById("pjk-meta-id").textContent = keyId || "—";
+    document.getElementById("pjk-meta-prefix").textContent = keyPrefix || "—";
+    document.getElementById("pjk-meta-created").textContent = editBtn.getAttribute("data-key-created") || "—";
+    document.getElementById("pjk-meta-expires").textContent = editBtn.getAttribute("data-key-expires") || "Never";
+    document.getElementById("pjk-meta-last-used").textContent = editBtn.getAttribute("data-key-last-used") || "Never";
+    document.getElementById("pjk-meta-status").textContent = status.charAt(0).toUpperCase() + status.slice(1);
+    const pill = document.getElementById("pjk-edit-status-pill");
+    if (pill) {
+      pill.textContent = status.charAt(0).toUpperCase() + status.slice(1);
+      pill.className = "pj-pill " + (status === "active" ? "is-ok" : status === "revoked" ? "is-err" : "is-warn");
+    }
+    document.querySelectorAll("[data-pjk-edit-scope]").forEach((cb) => {
+      cb.checked = scopes.includes(cb.getAttribute("data-pjk-edit-scope"));
+    });
+    const expSel = document.getElementById("pjk-edit-exp-mode");
+    const expDt = document.getElementById("pjk-edit-exp-date");
+    if (expSel) expSel.value = "keep";
+    if (expDt) { expDt.style.display = "none"; expDt.value = ""; expDt.required = false; }
+
+    document.getElementById("pjk-edit-copy-prefix").onclick = () => copyPjkText(keyPrefix, "Copied key prefix (not a secret)");
+    document.getElementById("pjk-edit-copy-id").onclick = () => copyPjkText(keyId, "Copied key ID");
+    const rotBtn = document.getElementById("pjk-edit-rotate-btn");
+    const revBtn = document.getElementById("pjk-edit-revoke-btn");
+    const delBtn = document.getElementById("pjk-edit-delete-btn");
+    if (rotBtn) {
+      rotBtn.style.display = status === "active" ? "" : "none";
+      rotBtn.onclick = () => {
+        closePjkModal("pjk-edit-modal");
+        openConfirmModal({
+          action: "rotate",
+          keyId,
+          title: `Rotate API Key '${keyName}'?`,
+          msg: `This immediately revokes ${keyPrefix}_•••• and generates a brand-new replacement secret shown once. Update your external apps right after rotating.`,
+          label: "Rotate Key",
+          danger: false,
+        });
+      };
+    }
+    if (revBtn) {
+      revBtn.style.display = status === "active" ? "" : "none";
+      revBtn.onclick = () => {
+        closePjkModal("pjk-edit-modal");
+        openConfirmModal({
+          action: "revoke",
+          keyId,
+          title: `Revoke API Key '${keyName}'?`,
+          msg: `Revoking immediately blocks authentication for ${keyPrefix}_••••. This cannot be undone.`,
+          label: "Revoke Key",
+          danger: true,
+        });
+      };
+    }
+    if (delBtn) {
+      delBtn.onclick = () => {
+        closePjkModal("pjk-edit-modal");
+        openConfirmModal({
+          action: "delete",
+          keyId,
+          title: `Delete API Key '${keyName}'?`,
+          msg: "Permanently deletes this API key record. Your project and database will NOT be deleted.",
+          label: "Delete Key",
+          danger: true,
+        });
+      };
+    }
+    openPjkModal("pjk-edit-modal");
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      if (document.getElementById("pjk-created-modal")?.classList.contains("open")) {
+        const inp = document.getElementById("pjk-once-secret-input");
+        if (inp) inp.value = "";
+      }
+      document.querySelectorAll(".pjk-modal-backdrop.open").forEach((m) => {
+        m.classList.remove("open");
+        m.hidden = true;
+      });
+      syncBodyScrollLock();
+    }
   });
 
   // Projects Cards vs Table toggle
@@ -103,11 +371,106 @@
     });
   });
 
-  // Select All / Clear All helpers on Allowed Tables tab
-  const selAll = document.getElementById("pj-allow-all");
-  const clrAll = document.getElementById("pj-allow-none");
-  if (selAll) selAll.addEventListener("click", () => document.querySelectorAll('input[name="allowed_tables"]').forEach((c) => (c.checked = true)));
-  if (clrAll) clrAll.addEventListener("click", () => document.querySelectorAll('input[name="allowed_tables"]').forEach((c) => (c.checked = false)));
+  // Source & Catalog Allowed Tables Search, Filter, Bulk Actions & Compact JSON Save
+  const catForm = document.getElementById("pj-permissions-form");
+  const catTbody = document.getElementById("pj-cat-tbody");
+  const catSearch = document.getElementById("pj-cat-search");
+  const catType = document.getElementById("pj-cat-type");
+  const catStats = document.getElementById("pj-cat-stats");
+  const catVisCount = document.getElementById("pj-cat-visible-count");
+  const catNoMatch = document.getElementById("pj-cat-no-match");
+  let catStatusFilter = "all";
+
+  const updateCatCounts = () => {
+    if (!catTbody) return;
+    const rows = Array.from(catTbody.querySelectorAll(".pj-cat-row"));
+    const allowedCount = rows.filter((r) => r.querySelector(".pj-cat-allow-cb")?.checked).length;
+    const visibleCount = rows.filter((r) => r.style.display !== "none").length;
+    if (catStats) catStats.textContent = `${allowedCount} allowed / ${rows.length} total`;
+    if (catVisCount) catVisCount.textContent = `Showing ${visibleCount} of ${rows.length}`;
+    if (catNoMatch) catNoMatch.classList.toggle("is-hidden", rows.length === 0 || visibleCount > 0);
+  };
+
+  const applyCatFilter = () => {
+    if (!catTbody) return;
+    const q = (catSearch?.value || "").trim().toLowerCase();
+    const typeVal = catType?.value || "all";
+    catTbody.querySelectorAll(".pj-cat-row").forEach((row) => {
+      const hay = row.getAttribute("data-cat-search") || "";
+      const rType = row.getAttribute("data-cat-type") || "";
+      const checked = Boolean(row.querySelector(".pj-cat-allow-cb")?.checked);
+      const qOk = !q || hay.includes(q);
+      const tOk = typeVal === "all" || rType === typeVal;
+      const isUdb = row.getAttribute("data-cat-udb") === "1";
+      const sOk =
+        catStatusFilter === "all" ||
+        (catStatusFilter === "udb" && isUdb) ||
+        (catStatusFilter === "allowed" && checked) ||
+        (catStatusFilter === "denied" && !checked);
+      row.style.display = qOk && tOk && sOk ? "" : "none";
+    });
+    updateCatCounts();
+  };
+
+  if (catTbody) {
+    catSearch?.addEventListener("input", applyCatFilter);
+    catType?.addEventListener("change", applyCatFilter);
+    catTbody.addEventListener("change", (e) => {
+      if (e.target.classList?.contains("pj-cat-allow-cb")) {
+        if (catStatusFilter !== "all") applyCatFilter();
+        else updateCatCounts();
+      }
+    });
+    document.querySelectorAll("[data-cat-status]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        catStatusFilter = btn.getAttribute("data-cat-status") || "all";
+        document.querySelectorAll("[data-cat-status]").forEach((x) => x.classList.toggle("active", x === btn));
+        applyCatFilter();
+      });
+    });
+    document.getElementById("pj-allow-visible")?.addEventListener("click", () => {
+      catTbody.querySelectorAll(".pj-cat-row").forEach((r) => {
+        if (r.style.display !== "none") {
+          const cb = r.querySelector(".pj-cat-allow-cb");
+          if (cb) cb.checked = true;
+        }
+      });
+      applyCatFilter();
+    });
+    document.getElementById("pj-clear-visible")?.addEventListener("click", () => {
+      catTbody.querySelectorAll(".pj-cat-row").forEach((r) => {
+        if (r.style.display !== "none") {
+          const cb = r.querySelector(".pj-cat-allow-cb");
+          if (cb) cb.checked = false;
+        }
+      });
+      applyCatFilter();
+    });
+    document.getElementById("pj-allow-all")?.addEventListener("click", () => {
+      catTbody.querySelectorAll(".pj-cat-allow-cb").forEach((cb) => (cb.checked = true));
+      applyCatFilter();
+    });
+    document.getElementById("pj-allow-none")?.addEventListener("click", () => {
+      catTbody.querySelectorAll(".pj-cat-allow-cb").forEach((cb) => (cb.checked = false));
+      applyCatFilter();
+    });
+    updateCatCounts();
+  }
+
+  // Serialize permissions into one compact JSON field so saving 449+ tables never hits form-field limits
+  catForm?.addEventListener("submit", () => {
+    const jsonIn = document.getElementById("pj-permissions-json");
+    if (!jsonIn || !catTbody) return;
+    const rows = Array.from(catTbody.querySelectorAll(".pj-cat-row"));
+    const entries = rows.map((r) => ({
+      schema_name: r.querySelector('input[name="all_schemas"]')?.value || "",
+      table_name: r.querySelector('input[name="all_tables"]')?.value || "",
+      is_allowed: Boolean(r.querySelector(".pj-cat-allow-cb")?.checked),
+      blocked_columns: r.querySelector(".pj-cat-blocked-in")?.value || "",
+    }));
+    jsonIn.value = JSON.stringify(entries);
+    catTbody.querySelectorAll("input").forEach((inp) => (inp.disabled = true));
+  });
 
   // ── Access Policy Tab: Trust Mode cards + Table Chips + Live HMAC Generator ──
   const trustCards = document.querySelectorAll("[data-trust-card]");

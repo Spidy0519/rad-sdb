@@ -5,6 +5,7 @@ and the stable Public Runtime API (/v1/chat/completions, /v1/project/me, /v1/cat
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import time
 from collections.abc import AsyncIterator, Callable
@@ -34,6 +35,7 @@ from .project_auth import (
     generate_project_api_key,
     get_project_principal,
     get_project_read_principal,
+    get_project_session_principal,
 )
 from .project_runtime import (
     ProjectAIManagerPool,
@@ -70,7 +72,35 @@ def _resolve_ws(
     return enforce_workspace_access(principal, ws_id)
 
 
-def _format_answer_text(result: dict[str, Any]) -> str:
+def _escape_md_cell(value: Any) -> str:
+    if value is None:
+        return ""
+    text_val = str(value).replace("\r\n", " ").replace("\n", " ").replace("\r", " ")
+    return text_val.replace("|", "\\|")
+
+
+def _format_markdown_table(cols: list[str], rows: list[Any], *, total_count: int | None = None, truncated: bool = False) -> str:
+    if not cols or not rows:
+        return ""
+    header = "| " + " | ".join(_escape_md_cell(c) for c in cols) + " |"
+    sep = "| " + " | ".join("---" for _ in cols) + " |"
+    body_lines: list[str] = []
+    for row in rows:
+        if isinstance(row, dict):
+            vals = [_escape_md_cell(row.get(c)) for c in cols]
+        elif isinstance(row, (list, tuple)):
+            vals = [_escape_md_cell(row[i] if i < len(row) else "") for i in range(len(cols))]
+        else:
+            vals = [_escape_md_cell(row)] + [""] * max(0, len(cols) - 1)
+        body_lines.append("| " + " | ".join(vals) + " |")
+    table_md = "\n".join([header, sep, *body_lines])
+    total = total_count if total_count is not None else len(rows)
+    if truncated or total > len(rows):
+        return f"{table_md}\n\n_Showing {len(rows)} of {total} row(s) (truncated to project limit)._"
+    return f"{table_md}\n\n_Showing {len(rows)} row(s)._"
+
+
+def _format_answer_text(result: dict[str, Any], *, include_columns_hint: bool = False) -> str:
     """Build safe, user-facing assistant text from a RAD ask pipeline result."""
     summary = str(result.get("response_summary") or "").strip()
     if summary:
@@ -87,8 +117,219 @@ def _format_answer_text(result: dict[str, Any]) -> str:
     rows = result.get("rows") or []
     cols = result.get("columns") or []
     if rows and cols:
-        return f"Query completed and returned {len(rows)} row(s) across columns: {', '.join(str(c) for c in cols)}."
+        if include_columns_hint:
+            return f"Query completed and returned {len(rows)} row(s) across columns: {', '.join(str(c) for c in cols)}."
+        return f"Query completed and returned {len(rows)} row(s)."
     return "No matching records were found."
+
+
+def _build_external_response(
+    result: dict[str, Any],
+    proj: dict[str, Any],
+    *,
+    request_id: str,
+) -> tuple[str, dict[str, Any]]:
+    """Build policy-filtered ``(answer_text, rad_data)`` for ``/v1/chat/completions``.
+
+    Strictly enforces the project's Access Policy output checkboxes:
+    ``expose_response``, ``expose_sql``, ``expose_tables``, ``expose_structure``,
+    and ``expose_trace``. Disabled sections are omitted from BOTH the Markdown
+    ``choices[0].message.content`` and the structured ``rad_data`` object.
+    """
+    show_response = bool(proj.get("expose_response", True))
+    show_sql = bool(proj.get("expose_sql", False))
+    show_tables = bool(proj.get("expose_tables", False))
+    show_structure = bool(proj.get("expose_structure", False))
+    show_trace = bool(proj.get("expose_trace", False))
+
+    if not any((show_response, show_sql, show_tables, show_structure, show_trace)):
+        return "Response output is disabled by this project's Access Policy.", {}
+
+    sections: list[str] = []
+    rad_data: dict[str, Any] = {}
+
+    if show_response:
+        sections.append(_format_answer_text(result, include_columns_hint=show_tables))
+
+    sql_text = str(result.get("sql") or "").strip()
+    if show_sql and sql_text:
+        sections.append(f"**SQL**\n```sql\n{sql_text}\n```")
+        rad_data["sql"] = sql_text
+
+    if show_tables:
+        cols = [str(c) for c in (result.get("columns") or [])]
+        rows = list(result.get("rows") or [])
+        raw_rc = result.get("row_count")
+        row_count = int(raw_rc) if raw_rc is not None else len(rows)
+        truncated = bool(result.get("truncated")) or row_count > len(rows)
+        if cols and rows:
+            sections.append(
+                "**Table**\n" + _format_markdown_table(cols, rows, total_count=row_count, truncated=truncated)
+            )
+            rad_data["columns"] = cols
+            rad_data["rows"] = rows
+            rad_data["row_count"] = row_count
+            rad_data["truncated"] = truncated
+
+    structured = result.get("structured_output")
+    if show_structure and isinstance(structured, dict) and structured:
+        struct_json = json.dumps(structured, indent=2, default=str)
+        sections.append(f"**Structured Output**\n```json\n{struct_json}\n```")
+        rad_data["structured_output"] = structured
+
+    if show_trace:
+        val = result.get("validation") or {}
+        ast_checks = [str(c) for c in (val.get("ast_checks") or [])]
+        steps = [str(s) for s in (result.get("reasoning_steps") or [])][:20]
+        trace_obj: dict[str, Any] = {
+            "request_id": request_id,
+            "snapshot_id": result.get("pinned_snapshot_id"),
+            "provider_used": result.get("provider_used"),
+            "model_used": result.get("model_used"),
+            "duration_ms": result.get("duration_ms"),
+            "tables_sent_to_ai": result.get("tables_sent_to_ai"),
+            "tables_in_snapshot": result.get("tables_in_snapshot"),
+            "tokens_saved_pct": result.get("tokens_saved_pct"),
+            "validation_valid": val.get("valid") if val else None,
+            "ast_checks": ast_checks,
+            "reasoning_steps": steps,
+        }
+        trace_lines = [
+            "**Trace**",
+            f"- Request ID: `{request_id}`",
+            f"- Snapshot: `{trace_obj['snapshot_id'] or '—'}`",
+            f"- Model: `{trace_obj['provider_used'] or 'builtin'}` / `{trace_obj['model_used'] or '—'}`",
+            f"- Latency: `{trace_obj['duration_ms'] if trace_obj['duration_ms'] is not None else 0} ms`",
+        ]
+        if trace_obj["tables_sent_to_ai"] is not None:
+            trace_lines.append(
+                f"- Tables Sent: `{trace_obj['tables_sent_to_ai']} / {trace_obj['tables_in_snapshot'] or 0}`"
+            )
+        if ast_checks:
+            trace_lines.append(f"- AST Checks: {', '.join(f'`{c}`' for c in ast_checks)}")
+        if steps:
+            trace_lines.append("- Steps:")
+            trace_lines.extend(f"  - {s}" for s in steps)
+        sections.append("\n".join(trace_lines))
+        rad_data["trace"] = trace_obj
+
+    if not sections:
+        return "No enabled output section matched this response.", rad_data
+    return "\n\n".join(sections), rad_data
+
+
+def _resolve_session_user(principal: ProjectPrincipal, requested_user: str | None) -> str:
+    """Return authoritative user scope (never trusts caller param in ``signed_hmac`` mode)."""
+    if principal.project.get("trust_mode") == "signed_hmac":
+        return principal.external_user_id
+    if requested_user and str(requested_user).strip():
+        return str(requested_user).strip()[:200]
+    if principal.external_user_id and principal.external_user_id != "_service":
+        return principal.external_user_id
+    return "_shared"
+
+
+def _extract_messages_payload(messages: Any) -> tuple[str, list[dict[str, str]]]:
+    """Extract ``(latest_user_question, prior_legacy_messages)`` cleanly."""
+    if not isinstance(messages, list) or not messages:
+        raise ValidationError("'messages' must be a non-empty list.")
+    normalized: list[dict[str, str]] = []
+    last_user_idx = -1
+    for msg in messages:
+        if not isinstance(msg, dict):
+            continue
+        role = str(msg.get("role") or "").strip().lower()
+        content_raw = msg.get("content")
+        text_val = (
+            str(content_raw or "").strip()
+            if not isinstance(content_raw, list)
+            else " ".join(str(part.get("text") or "") for part in content_raw if isinstance(part, dict)).strip()
+        )
+        if not text_val or role not in ("user", "assistant", "system"):
+            continue
+        if role in ("user", "assistant"):
+            if role == "user":
+                last_user_idx = len(normalized)
+            normalized.append({"role": role, "content": text_val})
+    if last_user_idx < 0:
+        raise ValidationError("At least one user message with non-empty content is required.")
+    question = normalized[last_user_idx]["content"]
+    if len(question) > 4000:
+        raise ValidationError("Message content exceeds maximum length (4000 characters).")
+    prior = normalized[:last_user_idx]
+    return question, prior
+
+
+def _messages_to_turns(raw_messages: list[dict[str, Any]]) -> list[Any]:
+    """Convert ordered ``project_chat_messages`` rows into ``ConversationTurn`` entries."""
+    from rad_sdb.agent.memory import ConversationTurn
+
+    turns: list[ConversationTurn] = []
+    pending_q: str | None = None
+    for m in raw_messages:
+        role = str(m.get("role") or "").lower()
+        content = str(m.get("content") or "").strip()
+        if not content:
+            continue
+        if role == "user":
+            if pending_q is not None:
+                turns.append(ConversationTurn(question=pending_q, normalized_question=pending_q))
+            pending_q = content
+        elif role == "assistant":
+            q_val = pending_q or ""
+            pending_q = None
+            turns.append(
+                ConversationTurn(
+                    question=q_val,
+                    normalized_question=q_val,
+                    sql=str(m.get("sql") or ""),
+                    referenced_tables=tuple(str(t) for t in (m.get("referenced_tables") or [])),
+                    summary=str(m.get("summary") or content[:200]),
+                    snapshot_id=str(m.get("snapshot_id") or ""),
+                )
+            )
+    if pending_q is not None:
+        turns.append(ConversationTurn(question=pending_q, normalized_question=pending_q))
+    return turns
+
+
+def _serialize_session_message(msg: dict[str, Any], proj: dict[str, Any]) -> dict[str, Any]:
+    """Return a public session message filtered strictly by the project's Access Policy."""
+    out: dict[str, Any] = {
+        "id": msg["id"],
+        "role": msg["role"],
+        "content": msg["content"],
+        "created_at": msg.get("created_at"),
+    }
+    if msg["role"] == "assistant":
+        if msg.get("snapshot_id"):
+            out["snapshot_id"] = msg["snapshot_id"]
+        if bool(proj.get("expose_response", True)) and msg.get("summary"):
+            out["summary"] = msg["summary"]
+        if bool(proj.get("expose_sql", False)) and msg.get("sql"):
+            out["sql"] = msg["sql"]
+        if bool(proj.get("expose_tables", False)) and msg.get("table_meta"):
+            out["table_meta"] = msg["table_meta"]
+        if bool(proj.get("expose_structure", False)) and msg.get("structured_output"):
+            out["structured_output"] = msg["structured_output"]
+        if bool(proj.get("expose_trace", False)) and msg.get("trace"):
+            out["trace"] = msg["trace"]
+    return out
+
+
+def _safe_table_meta(result: dict[str, Any], *, max_sample_rows: int = 50) -> dict[str, Any] | None:
+    cols = [str(c) for c in (result.get("columns") or [])]
+    rows = list(result.get("rows") or [])
+    if not cols or not rows:
+        return None
+    raw_rc = result.get("row_count")
+    row_count = int(raw_rc) if raw_rc is not None else len(rows)
+    return {
+        "columns": cols,
+        "row_count": row_count,
+        "truncated": bool(result.get("truncated")) or row_count > min(len(rows), max_sample_rows),
+        "sample_rows": rows[:max_sample_rows],
+    }
 
 
 def _safe_usage(result: dict[str, Any]) -> dict[str, int] | None:
@@ -190,6 +431,22 @@ def build_project_routers(
             )
         return {obj.name.lower(): {c.name.lower() for c in obj.columns} for obj in snap.objects}
 
+    def _in_db_store(request: Request, ws_id: str, proj: dict[str, Any]) -> Any | None:
+        """Return ``SourceCatalogStore`` when ``storage_mode=='in_db'`` (NEVER silently falls back)."""
+        if request.app.state.container.storage_mode != "in_db":
+            return None
+        source_id = str(proj.get("source_id") or "").strip()
+        if not source_id:
+            return None
+        _src, store = require_store_for_source(request.app.state.container, ws_id, source_id)
+        from rad_sdb.storage.in_db_manager import SourceCatalogStore
+
+        if not isinstance(store, SourceCatalogStore):
+            raise SourceUnavailableError(
+                "Unified in-database storage is enabled, but source catalog store is unavailable."
+            )
+        return store
+
     # ── Admin: Project CRUD & Lifecycle ──────────────────────────────────
 
     @admin.get("/projects")
@@ -260,7 +517,11 @@ def build_project_routers(
                 payload.get("rate_limit_rpm") or request.app.state.settings.project_default_rpm,
                 "rate_limit_rpm",
             ),
+            expose_response=bool(payload.get("expose_response", True)),
             expose_sql=bool(payload.get("expose_sql", False)),
+            expose_tables=bool(payload.get("expose_tables", False)),
+            expose_structure=bool(payload.get("expose_structure", False)),
+            expose_trace=bool(payload.get("expose_trace", False)),
             allow_system_catalogs=bool(payload.get("allow_system_catalogs", False)),
             status="draft",
         )
@@ -366,7 +627,11 @@ def build_project_routers(
             "trust_mode",
             "max_rows",
             "rate_limit_rpm",
+            "expose_response",
             "expose_sql",
+            "expose_tables",
+            "expose_structure",
+            "expose_trace",
             "allow_system_catalogs",
         ):
             if field in payload:
@@ -715,17 +980,15 @@ def build_project_routers(
                 raise ValidationError(str(exc)) from exc
 
         vault: SecretVault = request.app.state.secret_vault
-        old_ai_cfg = request.app.state.project_ai.get(project_id)
         vault_key: str | None = None
         raw_api_key = str(payload.get("api_key") or "").strip()
         if raw_api_key:
             vault_key = f"project_ai:{project_id}:{provider}"
             vault.set_secret(vault_key, raw_api_key)
-            if old_ai_cfg and old_ai_cfg.get("secret_vault_key") and old_ai_cfg["secret_vault_key"] != vault_key:
-                vault.delete_secret(str(old_ai_cfg["secret_vault_key"]))
         elif payload.get("clear_api_key"):
-            if old_ai_cfg and old_ai_cfg.get("secret_vault_key"):
-                vault.delete_secret(str(old_ai_cfg["secret_vault_key"]))
+            old = request.app.state.project_ai.get(project_id)
+            if old and old.get("secret_vault_key"):
+                vault.delete_secret(str(old["secret_vault_key"]))
             vault_key = ""
 
         saved = request.app.state.project_ai.upsert(
@@ -835,6 +1098,37 @@ def build_project_routers(
             raise NotFoundError("Project not found.", details={"project_id": project_id})
         return request.app.state.project_keys.list_for_project(project_id)
 
+    def _parse_key_expiration(payload: dict[str, Any]) -> tuple[datetime | None, bool]:
+        if payload.get("clear_expires_at"):
+            return None, True
+        raw_exp = str(payload.get("expires_at") or "").strip()
+        if raw_exp:
+            try:
+                if len(raw_exp) == 10:
+                    dt = datetime.fromisoformat(raw_exp + "T23:59:59+00:00")
+                else:
+                    dt = datetime.fromisoformat(raw_exp.replace("Z", "+00:00"))
+                    if dt.tzinfo is None:
+                        dt = dt.replace(tzinfo=UTC)
+            except ValueError as exc:
+                raise ValidationError(f"Invalid expiration date '{raw_exp}'. Use YYYY-MM-DD.") from exc
+            if dt <= datetime.now(UTC):
+                raise ValidationError("Expiration date must be in the future.")
+            return dt, False
+        if payload.get("expires_in_days"):
+            days = max(1, min(_parse_int_field(payload["expires_in_days"], "expires_in_days"), 3650))
+            return datetime.now(UTC) + timedelta(days=days), False
+        return None, False
+
+    _ALLOWED_KEY_SCOPES = frozenset({"chat", "metadata:read", "schema:read"})
+
+    def _sanitize_key_scopes(raw_scopes: Any) -> list[str]:
+        if not raw_scopes:
+            return ["chat"]
+        items = raw_scopes if isinstance(raw_scopes, list) else [str(raw_scopes)]
+        cleaned = sorted({str(s).strip().lower() for s in items if str(s).strip().lower() in _ALLOWED_KEY_SCOPES})
+        return cleaned or ["chat"]
+
     @admin.post("/projects/{project_id}/api-keys", status_code=201)
     def create_project_api_key(
         project_id: str,
@@ -848,17 +1142,17 @@ def build_project_routers(
             raise NotFoundError("Project not found.", details={"project_id": project_id})
         pepper: bytes = request.app.state.api_key_pepper
         raw_key, key_prefix, key_hash = generate_project_api_key(pepper)
-        expires_at: datetime | None = None
-        if payload.get("expires_in_days"):
-            days = max(1, min(_parse_int_field(payload["expires_in_days"], "expires_in_days"), 3650))
-            expires_at = datetime.now(UTC) + timedelta(days=days)
+        expires_at, _clr = _parse_key_expiration(payload)
+        scopes = _sanitize_key_scopes(payload.get("scopes"))
+        rpm_raw = payload.get("rate_limit_rpm")
+        rpm_val = None if rpm_raw in (None, "") else _parse_int_field(rpm_raw, "rate_limit_rpm")
         rec = request.app.state.project_keys.create(
             project_id=project_id,
             name=str(payload.get("name") or "default"),
             key_prefix=key_prefix,
             key_hash=key_hash,
-            scopes=payload.get("scopes") or ["chat"],
-            rate_limit_rpm=payload.get("rate_limit_rpm"),
+            scopes=scopes,
+            rate_limit_rpm=rpm_val,
             expires_at=expires_at,
             created_by=principal.user_id,
         )
@@ -866,9 +1160,9 @@ def build_project_routers(
             action="api_key.created",
             actor=principal.user_id,
             project_id=project_id,
-            details={"key_id": rec["id"], "key_prefix": key_prefix},
+            details={"key_id": rec["id"], "key_prefix": key_prefix, "scopes": scopes},
         )
-        # Return raw_key ONCE — never persisted or returned again
+        # Strict show-once: raw_key is NEVER stored in DB or SecretVault and never returned again.
         return {"api_key": rec, "secret": raw_key, "shown_once": True}
 
     @admin.post("/projects/{project_id}/api-keys/{key_id}/revoke")
@@ -883,6 +1177,7 @@ def build_project_routers(
         if proj is None:
             raise NotFoundError("Project not found.", details={"project_id": project_id})
         rec = request.app.state.project_keys.revoke(project_id, key_id)
+        request.app.state.secret_vault.delete_secret(f"proj_api_key:{key_id}")
         request.app.state.project_audit.record(
             action="api_key.revoked",
             actor=principal.user_id,
@@ -906,6 +1201,7 @@ def build_project_routers(
         if old_key is None:
             raise NotFoundError("API key not found.", details={"key_id": key_id})
         revoked = request.app.state.project_keys.revoke(project_id, key_id)
+        request.app.state.secret_vault.delete_secret(f"proj_api_key:{key_id}")
         pepper: bytes = request.app.state.api_key_pepper
         raw_key, key_prefix, key_hash = generate_project_api_key(pepper)
         new_rec = request.app.state.project_keys.create(
@@ -944,13 +1240,17 @@ def build_project_routers(
             if clear_rpm or "rate_limit_rpm" not in payload
             else _parse_int_field(payload["rate_limit_rpm"], "rate_limit_rpm")
         )
+        exp_val, clear_exp = _parse_key_expiration(payload)
+        scopes_val = _sanitize_key_scopes(payload["scopes"]) if "scopes" in payload else None
         rec = request.app.state.project_keys.update_metadata(
             project_id,
             key_id,
             name=payload.get("name") if "name" in payload else None,
             rate_limit_rpm=rpm_val,
             clear_rate_limit=clear_rpm,
-            scopes=payload.get("scopes") if "scopes" in payload else None,
+            scopes=scopes_val,
+            expires_at=exp_val,
+            clear_expires_at=clear_exp,
         )
         request.app.state.project_audit.record(
             action="api_key.updated",
@@ -973,6 +1273,7 @@ def build_project_routers(
         if proj is None:
             raise NotFoundError("Project not found.", details={"project_id": project_id})
         deleted = request.app.state.project_keys.delete(project_id, key_id)
+        request.app.state.secret_vault.delete_secret(f"proj_api_key:{key_id}")
         request.app.state.project_audit.record(
             action="api_key.deleted",
             actor=principal.user_id,
@@ -1006,6 +1307,77 @@ def build_project_routers(
         if proj is None:
             raise NotFoundError("Project not found.", details={"project_id": project_id})
         return request.app.state.project_audit.list(project_id=project_id, limit=limit)
+
+    @admin.get("/projects/{project_id}/sessions")
+    def admin_list_project_sessions(
+        project_id: str,
+        request: Request,
+        limit: int = Query(default=50, ge=1, le=200),
+        ws_id: str = Depends(_resolve_ws),
+    ) -> list[dict[str, Any]]:
+        """List centralized external chat sessions stored in RAD-SDB for admin review."""
+        proj = request.app.state.projects.get(project_id, workspace_id=ws_id)
+        if proj is None:
+            raise NotFoundError("Project not found.", details={"project_id": project_id})
+        in_db_store = _in_db_store(request, ws_id, proj)
+        items = (
+            in_db_store.list_all_project_sessions(ws_id, project_id=project_id, limit=limit)
+            if in_db_store is not None
+            else request.app.state.project_sessions.list_all_for_project(project_id, limit=limit)
+        )
+        return [
+            {
+                "session_id": s["session_id"],
+                "user": s["external_user_id"],
+                "title": s["title"],
+                "message_count": s["message_count"],
+                "last_message": s["last_message"],
+                "created_at": s["created_at"],
+                "updated_at": s["updated_at"],
+            }
+            for s in items
+        ]
+
+    @admin.get("/projects/{project_id}/sessions/{session_id}/messages")
+    def admin_get_project_session_messages(
+        project_id: str,
+        session_id: str,
+        request: Request,
+        user: str = Query(default="_shared"),
+        limit: int = Query(default=200, ge=1, le=500),
+        ws_id: str = Depends(_resolve_ws),
+    ) -> dict[str, Any]:
+        """Return full ordered transcript for one centralized external session (admin only)."""
+        proj = request.app.state.projects.get(project_id, workspace_id=ws_id)
+        if proj is None:
+            raise NotFoundError("Project not found.", details={"project_id": project_id})
+        in_db_store = _in_db_store(request, ws_id, proj)
+        if in_db_store is not None:
+            smap, msgs, total = in_db_store.get_scoped_messages(
+                ws_id,
+                project_id=project_id,
+                user_id=user.strip() or "_shared",
+                external_session_id=session_id.strip(),
+                limit=limit,
+                offset=0,
+            )
+        else:
+            smap, msgs, total = request.app.state.project_sessions.get_messages(
+                project_id=project_id,
+                external_user_id=user.strip() or "_shared",
+                external_session_id=session_id.strip(),
+                limit=limit,
+                offset=0,
+            )
+        if smap is None:
+            raise NotFoundError("Session not found.", details={"session_id": session_id})
+        return {
+            "session_id": smap["session_id"],
+            "user": smap["external_user_id"],
+            "title": smap["title"],
+            "messages": msgs,
+            "total": total,
+        }
 
     @admin.post("/projects/{project_id}/test-chat")
     def admin_project_test_chat(
@@ -1246,11 +1618,46 @@ def build_project_routers(
                 "purpose": "Send a chat question (JSON or staged SSE stream: true). Project resolves strictly from API key.",
             },
             {
+                "method": "POST",
+                "path": "/v1/sessions",
+                "auth": "Bearer rad_pk_...",
+                "scope": "chat",
+                "purpose": "Create an isolated chat session inside RAD-SDB centralized memory (optional title & user).",
+            },
+            {
+                "method": "GET",
+                "path": "/v1/sessions",
+                "auth": "Bearer rad_pk_...",
+                "scope": "chat",
+                "purpose": "List newest-first sessions for ?user=<id> (supports limit/offset pagination).",
+            },
+            {
+                "method": "GET",
+                "path": "/v1/sessions/{session_id}/messages",
+                "auth": "Bearer rad_pk_...",
+                "scope": "chat",
+                "purpose": "Load ordered messages for a session (optional fields filtered by Access Policy).",
+            },
+            {
+                "method": "PATCH",
+                "path": "/v1/sessions/{session_id}",
+                "auth": "Bearer rad_pk_...",
+                "scope": "chat",
+                "purpose": "Rename an owned conversation session.",
+            },
+            {
+                "method": "DELETE",
+                "path": "/v1/sessions/{session_id}",
+                "auth": "Bearer rad_pk_...",
+                "scope": "chat",
+                "purpose": "Delete a session and its stored messages/summaries (records audit event).",
+            },
+            {
                 "method": "GET",
                 "path": "/v1/project/me",
                 "auth": "Bearer rad_pk_...",
                 "scope": "chat",
-                "purpose": "Return authenticated project ID, name, status, and trust mode (non-secret).",
+                "purpose": "Return authenticated project ID, name, status, trust mode, and output_policy (non-secret).",
             },
             {
                 "method": "GET",
@@ -1359,9 +1766,8 @@ def build_project_routers(
                 )
             except UDBError as exc:
                 sample_result = {"ok": False, "error": exc.message}
-            except Exception:
-                logger.exception("integration_sample_test_failed", project_id=project_id)
-                sample_result = {"ok": False, "error": "Diagnostic query failed safely; inspect server logs."}
+            except Exception as exc:
+                sample_result = {"ok": False, "error": str(exc)}
         return {
             "project_id": project_id,
             "project_name": proj["name"],
@@ -1385,6 +1791,129 @@ def build_project_routers(
             ),
         }
 
+    @admin.post("/projects/{project_id}/sessions/import")
+    def admin_import_project_sessions(
+        project_id: str,
+        payload: dict[str, Any],
+        request: Request,
+        principal: Principal = Depends(get_principal),  # noqa: B008
+        ws_id: str = Depends(_resolve_ws),
+    ) -> dict[str, Any]:
+        """One-time, idempotent migration endpoint for external chat histories."""
+        proj = request.app.state.projects.get(project_id, workspace_id=ws_id)
+        if proj is None or proj["status"] == "deleted":
+            raise NotFoundError("Project not found.", details={"project_id": project_id})
+        source_id = str(proj.get("source_id") or "_unbound")
+        snapshot_id = proj.get("active_snapshot_id")
+        ext_user = str(payload.get("user") or "_shared").strip()[:200] or "_shared"
+        raw_sessions = payload.get("sessions")
+        if not isinstance(raw_sessions, list):
+            raise ValidationError("'sessions' must be a list.")
+
+        imported_sessions = 0
+        skipped_sessions = 0
+        imported_messages = 0
+        skipped_messages = 0
+        errors: list[str] = []
+
+        for s_item in raw_sessions:
+            if not isinstance(s_item, dict):
+                skipped_sessions += 1
+                continue
+            sid = str(s_item.get("session_id") or s_item.get("id") or "").strip()[:128]
+            if not sid:
+                errors.append("Skipped session with empty session_id.")
+                skipped_sessions += 1
+                continue
+            title = str(s_item.get("title") or "New conversation").strip()[:200] or "New conversation"
+            c_at = None
+            u_at = None
+            for ts_key, target in (("created_at", "c"), ("updated_at", "u")):
+                raw_ts = s_item.get(ts_key)
+                if isinstance(raw_ts, str) and raw_ts.strip():
+                    try:
+                        parsed = datetime.fromisoformat(raw_ts.strip().replace("Z", "+00:00"))
+                        parsed = parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
+                        if target == "c":
+                            c_at = parsed
+                        else:
+                            u_at = parsed
+                    except ValueError:
+                        pass
+            try:
+                in_db_store = _in_db_store(request, ws_id, proj)
+                if in_db_store is not None:
+                    existing = in_db_store.find_scoped_session(
+                        ws_id,
+                        project_id=project_id,
+                        user_id=ext_user,
+                        external_session_id=sid,
+                    )
+                    smap = in_db_store.get_or_create_scoped_session(
+                        ws_id,
+                        project_id=project_id,
+                        user_id=ext_user,
+                        external_session_id=sid,
+                        title=title,
+                        created_at=c_at,
+                        updated_at=u_at,
+                    )
+                    msgs = s_item.get("messages") or []
+                    imp_m, skip_m = in_db_store.import_scoped_messages_idempotent(
+                        smap["internal_session_id"],
+                        msgs if isinstance(msgs, list) else [],
+                    )
+                else:
+                    existing = request.app.state.project_sessions.find_owned(
+                        project_id=project_id,
+                        external_user_id=ext_user,
+                        external_session_id=sid,
+                    )
+                    smap = request.app.state.project_sessions.get_or_create(
+                        project_id=project_id,
+                        external_user_id=ext_user,
+                        external_session_id=sid,
+                        source_id=source_id,
+                        snapshot_id=snapshot_id,
+                        title=title,
+                        created_at=c_at,
+                        updated_at=u_at,
+                    )
+                    msgs = s_item.get("messages") or []
+                    imp_m, skip_m = request.app.state.project_sessions.import_messages_idempotent(
+                        session_mapping_id=smap["id"],
+                        messages=msgs if isinstance(msgs, list) else [],
+                    )
+                imported_messages += imp_m
+                skipped_messages += skip_m
+                if existing is None or imp_m > 0:
+                    imported_sessions += 1
+                else:
+                    skipped_sessions += 1
+            except Exception as exc:
+                errors.append(f"Session '{sid}': {exc}")
+
+        request.app.state.project_audit.record(
+            action="sessions.imported",
+            actor=principal.user_id,
+            project_id=project_id,
+            details={
+                "external_user_id": ext_user,
+                "imported_sessions": imported_sessions,
+                "imported_messages": imported_messages,
+                "skipped_messages": skipped_messages,
+            },
+        )
+        return {
+            "project_id": project_id,
+            "user": ext_user,
+            "imported_sessions": imported_sessions,
+            "skipped_sessions": skipped_sessions,
+            "imported_messages": imported_messages,
+            "skipped_messages": skipped_messages,
+            "errors": errors,
+        }
+
     # ── Public Runtime API (/v1/*) ───────────────────────────────────────
 
     @runtime.get("/project/me")
@@ -1399,6 +1928,13 @@ def build_project_routers(
             "trust_mode": p["trust_mode"],
             "api_version": "v1",
             "key_prefix": principal.key_prefix,
+            "output_policy": {
+                "expose_response": bool(p.get("expose_response", True)),
+                "expose_sql": bool(p.get("expose_sql", False)),
+                "expose_tables": bool(p.get("expose_tables", False)),
+                "expose_structure": bool(p.get("expose_structure", False)),
+                "expose_trace": bool(p.get("expose_trace", False)),
+            },
         }
 
     @runtime.get("/catalog/status")
@@ -1417,6 +1953,201 @@ def build_project_routers(
             "allowed_table_count": allowed_count,
             "policy_version": p.get("policy_version", 1),
         }
+
+    # ── Public Session Management API (/v1/sessions*) ────────────────────
+
+    @runtime.post("/sessions", status_code=201)
+    def runtime_create_session(
+        request: Request,
+        payload: dict[str, Any] | None = None,
+        principal: ProjectPrincipal = Depends(get_project_session_principal),  # noqa: B008
+    ) -> dict[str, Any]:
+        body = payload or {}
+        eff_user = _resolve_session_user(principal, body.get("user"))
+        title = str(body.get("title") or "New conversation").strip()[:200] or "New conversation"
+        raw_sid = str(body.get("session_id") or "").strip()[:128] or new_id("ses")
+        source_id = str(principal.project.get("source_id") or "_unbound")
+        snapshot_id = principal.project.get("active_snapshot_id")
+        in_db_store = _in_db_store(request, principal.workspace_id, principal.project)
+        if in_db_store is not None:
+            smap = in_db_store.get_or_create_scoped_session(
+                principal.workspace_id,
+                project_id=principal.project_id,
+                user_id=eff_user,
+                external_session_id=raw_sid,
+                title=title,
+            )
+        else:
+            smap = request.app.state.project_sessions.create_session(
+                project_id=principal.project_id,
+                external_user_id=eff_user,
+                source_id=source_id,
+                snapshot_id=snapshot_id,
+                external_session_id=raw_sid,
+                title=title,
+            )
+        return {
+            "session_id": smap["session_id"],
+            "title": smap["title"],
+            "user": eff_user,
+            "created_at": smap["created_at"],
+            "updated_at": smap["updated_at"],
+            "message_count": smap["message_count"],
+        }
+
+    @runtime.get("/sessions")
+    def runtime_list_sessions(
+        request: Request,
+        user: str | None = Query(default=None),
+        limit: int = Query(default=50, ge=1, le=200),
+        offset: int = Query(default=0, ge=0),
+        principal: ProjectPrincipal = Depends(get_project_session_principal),  # noqa: B008
+    ) -> dict[str, Any]:
+        eff_user = _resolve_session_user(principal, user)
+        in_db_store = _in_db_store(request, principal.workspace_id, principal.project)
+        if in_db_store is not None:
+            items, total = in_db_store.list_scoped_sessions(
+                principal.workspace_id,
+                project_id=principal.project_id,
+                user_id=eff_user,
+                limit=limit,
+                offset=offset,
+            )
+        else:
+            items, total = request.app.state.project_sessions.list_sessions(
+                project_id=principal.project_id,
+                external_user_id=eff_user,
+                limit=limit,
+                offset=offset,
+            )
+        return {
+            "sessions": [
+                {
+                    "session_id": s["session_id"],
+                    "title": s["title"],
+                    "created_at": s["created_at"],
+                    "updated_at": s["updated_at"],
+                    "last_message": s["last_message"],
+                    "message_count": s["message_count"],
+                }
+                for s in items
+            ],
+            "total": total,
+            "limit": limit,
+            "offset": offset,
+        }
+
+    @runtime.get("/sessions/{session_id}/messages")
+    def runtime_get_session_messages(
+        session_id: str,
+        request: Request,
+        user: str | None = Query(default=None),
+        limit: int = Query(default=200, ge=1, le=500),
+        offset: int = Query(default=0, ge=0),
+        principal: ProjectPrincipal = Depends(get_project_session_principal),  # noqa: B008
+    ) -> dict[str, Any]:
+        eff_user = _resolve_session_user(principal, user)
+        in_db_store = _in_db_store(request, principal.workspace_id, principal.project)
+        if in_db_store is not None:
+            smap, msgs, total = in_db_store.get_scoped_messages(
+                principal.workspace_id,
+                project_id=principal.project_id,
+                user_id=eff_user,
+                external_session_id=session_id.strip(),
+                limit=limit,
+                offset=offset,
+            )
+        else:
+            smap, msgs, total = request.app.state.project_sessions.get_messages(
+                project_id=principal.project_id,
+                external_user_id=eff_user,
+                external_session_id=session_id.strip(),
+                limit=limit,
+                offset=offset,
+            )
+        if smap is None:
+            raise NotFoundError("Session not found.", details={"session_id": session_id})
+        return {
+            "session_id": smap["session_id"],
+            "title": smap["title"],
+            "messages": [_serialize_session_message(m, principal.project) for m in msgs],
+            "total": total,
+            "limit": limit,
+            "offset": offset,
+        }
+
+    @runtime.patch("/sessions/{session_id}")
+    def runtime_rename_session(
+        session_id: str,
+        payload: dict[str, Any],
+        request: Request,
+        principal: ProjectPrincipal = Depends(get_project_session_principal),  # noqa: B008
+    ) -> dict[str, Any]:
+        eff_user = _resolve_session_user(principal, payload.get("user"))
+        title = str(payload.get("title") or "").strip()[:200]
+        if not title:
+            raise ValidationError("'title' must not be empty.")
+        in_db_store = _in_db_store(request, principal.workspace_id, principal.project)
+        if in_db_store is not None:
+            updated = in_db_store.rename_scoped_session(
+                principal.workspace_id,
+                project_id=principal.project_id,
+                user_id=eff_user,
+                external_session_id=session_id.strip(),
+                title=title,
+            )
+        else:
+            updated = request.app.state.project_sessions.rename_owned(
+                project_id=principal.project_id,
+                external_user_id=eff_user,
+                external_session_id=session_id.strip(),
+                title=title,
+            )
+        if updated is None:
+            raise NotFoundError("Session not found.", details={"session_id": session_id})
+        return {
+            "session_id": updated["session_id"],
+            "title": updated["title"],
+            "updated_at": updated["updated_at"],
+        }
+
+    @runtime.delete("/sessions/{session_id}")
+    def runtime_delete_session(
+        session_id: str,
+        request: Request,
+        user: str | None = Query(default=None),
+        principal: ProjectPrincipal = Depends(get_project_session_principal),  # noqa: B008
+    ) -> dict[str, Any]:
+        eff_user = _resolve_session_user(principal, user)
+        in_db_store = _in_db_store(request, principal.workspace_id, principal.project)
+        if in_db_store is not None:
+            internal_only = in_db_store.delete_scoped_session(
+                principal.workspace_id,
+                project_id=principal.project_id,
+                user_id=eff_user,
+                external_session_id=session_id.strip(),
+            )
+            if internal_only is None:
+                raise NotFoundError("Session not found.", details={"session_id": session_id})
+            source_id, internal_id = str(principal.project.get("source_id") or ""), internal_only
+        else:
+            removed = request.app.state.project_sessions.delete_owned(
+                project_id=principal.project_id,
+                external_user_id=eff_user,
+                external_session_id=session_id.strip(),
+            )
+            if removed is None:
+                raise NotFoundError("Session not found.", details={"session_id": session_id})
+            source_id, internal_id = removed
+        with contextlib.suppress(Exception):
+            get_ai_memory(request).clear_session(principal.workspace_id, source_id, internal_id)
+        request.app.state.project_audit.record(
+            action="session.deleted",
+            actor=f"api_key:{principal.key_prefix}",
+            project_id=principal.project_id,
+            details={"session_id": session_id.strip(), "external_user_id": eff_user},
+        )
+        return {"deleted": True, "session_id": session_id.strip()}
 
     @runtime.post("/chat/completions")
     async def runtime_chat_completions(
@@ -1466,21 +2197,7 @@ def build_project_routers(
             )
 
         try:
-            messages = payload.get("messages")
-            if not isinstance(messages, list) or not messages:
-                raise ValidationError("'messages' must be a non-empty list.")
-            question = ""
-            for msg in reversed(messages):
-                if isinstance(msg, dict) and str(msg.get("role") or "").lower() == "user":
-                    content = msg.get("content")
-                    question = str(content or "").strip() if not isinstance(content, list) else " ".join(
-                        str(part.get("text") or "") for part in content if isinstance(part, dict)
-                    ).strip()
-                    break
-            if not question:
-                raise ValidationError("At least one user message with non-empty content is required.")
-            if len(question) > 4000:
-                raise ValidationError("Message content exceeds maximum length (4000 characters).")
+            question, prior_from_payload = _extract_messages_payload(payload.get("messages"))
 
             if not proj.get("source_id") or not proj.get("active_snapshot_id"):
                 raise CatalogNotReadyError("The project catalog is not active yet.")
@@ -1514,18 +2231,84 @@ def build_project_routers(
                 project=proj, ai_cfg=ai_cfg, global_manager=get_global_ai_manager(request)
             )
 
-            # Determine scoped user/session (never trust raw 'user' field for auth)
-            ext_user = principal.external_user_id
-            if proj.get("trust_mode") == "shared_project" and payload.get("user"):
-                ext_user = str(payload["user"]).strip()[:200] or "_shared"
-            ext_session_id = str(payload.get("session_id") or "default").strip()[:128] or "default"
-            sess_map = request.app.state.project_sessions.get_or_create(
-                project_id=principal.project_id,
-                external_user_id=ext_user,
-                external_session_id=ext_session_id,
-                source_id=src.id,
-                snapshot_id=snap.id,
+            # Determine scoped user/session (never trust raw 'user' field in signed_hmac mode)
+            ext_user = _resolve_session_user(principal, payload.get("user"))
+            raw_ext_sess = str(payload.get("session_id") or "").strip()[:128]
+            ext_session_id = raw_ext_sess or new_id("ses")
+            from rad_sdb.storage.in_db_manager import SourceCatalogStore
+
+            in_db_store = store if isinstance(store, SourceCatalogStore) else None
+            if in_db_store is not None:
+                sess_map = in_db_store.get_or_create_scoped_session(
+                    principal.workspace_id,
+                    project_id=principal.project_id,
+                    user_id=ext_user,
+                    external_session_id=ext_session_id,
+                )
+            else:
+                sess_map = request.app.state.project_sessions.get_or_create(
+                    project_id=principal.project_id,
+                    external_user_id=ext_user,
+                    external_session_id=ext_session_id,
+                    source_id=src.id,
+                    snapshot_id=snap.id,
+                )
+
+            # Idempotency check (retry protection — zero duplicate persistence!)
+            idemp_key = str(
+                payload.get("idempotency_key") or request.headers.get("idempotency-key") or ""
+            ).strip()[:120]
+            if idemp_key and not is_stream:
+                prev_pair = (
+                    in_db_store.find_scoped_by_idempotency_key(sess_map["internal_session_id"], idemp_key)
+                    if in_db_store is not None
+                    else request.app.state.project_sessions.find_by_idempotency_key(
+                        session_mapping_id=sess_map["id"],
+                        idempotency_key=idemp_key,
+                    )
+                )
+                if prev_pair is not None:
+                    prev_u, prev_a = prev_pair
+                    replay_body: dict[str, Any] = {
+                        "id": f"chatcmpl_{req_id}",
+                        "object": "chat.completion",
+                        "created": int(time.time()),
+                        "model": "rad-project",
+                        "choices": [
+                            {
+                                "index": 0,
+                                "message": {"role": "assistant", "content": prev_a["content"]},
+                                "finish_reason": "stop",
+                            }
+                        ],
+                        "session_id": ext_session_id,
+                        "request_id": req_id,
+                        "user_message_id": prev_u["id"],
+                        "assistant_message_id": prev_a["id"],
+                        "idempotent_replay": True,
+                    }
+                    _log(200)
+                    return JSONResponse(status_code=200, content=replay_body, headers={"X-Request-Id": req_id})
+
+            # Hydrate ConnectionMemoryStore from authoritative DB messages
+            # (in_db: connected source DB _udb_chat_turns; separate: control.db project_chat_messages)
+            persisted_msgs = (
+                in_db_store.get_scoped_recent_messages(sess_map["internal_session_id"], limit=24)
+                if in_db_store is not None
+                else request.app.state.project_sessions.get_recent_messages(
+                    session_mapping_id=sess_map["id"],
+                    limit=24,
+                )
             )
+            seed_legacy = prior_from_payload if (not persisted_msgs and prior_from_payload) else []
+            mem_source_msgs = persisted_msgs if persisted_msgs else seed_legacy
+            if mem_source_msgs:
+                get_ai_memory(request).hydrate_session(
+                    workspace_id=principal.workspace_id,
+                    source_id=src.id,
+                    session_id=sess_map["internal_session_id"],
+                    turns=_messages_to_turns(mem_source_msgs),
+                )
 
             pctx = ProjectRuntimeContext(
                 project_id=principal.project_id,
@@ -1541,6 +2324,8 @@ def build_project_routers(
                 max_rows=sql_policy.max_rows,
                 request_id=req_id,
                 cache_scope=f"{principal.project_id}:{snap.id}:{proj.get('policy_version', 1)}:{principal.external_role or '_all'}",
+                rolling_summary=str(sess_map.get("rolling_summary") or ""),
+                skip_turn_persist=(in_db_store is not None),
             )
 
             # Run blocking ask pipeline in threadpool so asyncio stays responsive
@@ -1582,6 +2367,12 @@ def build_project_routers(
             err_msg = str(res["error"]).lower()
             val = res.get("validation")
             if val is not None and not val.get("valid", True):
+                logger.warning(
+                    "runtime_query_rejected",
+                    project_id=principal.project_id,
+                    request_id=req_id,
+                    reasons=val.get("reasons"),
+                )
                 rej = QueryRejectedError("The generated query was rejected by safety policy.")
                 _log(
                     rej.status_code,
@@ -1602,11 +2393,65 @@ def build_project_routers(
             _log(rej.status_code, error_code=rej.code)
             return _v1_error_response(req_id, rej)
 
-        answer_text = _format_answer_text(res)
+        answer_text, rad_data = _build_external_response(res, proj, request_id=req_id)
         usage = _safe_usage(res)
         created_ts = int(time.time())
         cmpl_id = f"chatcmpl_{req_id}"
         max_bytes = int(request.app.state.settings.project_max_response_bytes)
+
+        # Persist completed exchange atomically (in_db -> connected source DB _udb_* tables;
+        # separate -> ControlDatabase project_chat_messages).
+        val_meta = res.get("validation") or {}
+        ref_tables = [str(t) for t in (val_meta.get("referenced_tables") or [])]
+        trace_payload = {
+            "request_id": req_id,
+            "snapshot_id": res.get("pinned_snapshot_id"),
+            "provider_used": res.get("provider_used"),
+            "model_used": res.get("model_used"),
+            "duration_ms": res.get("duration_ms"),
+            "tables_sent_to_ai": res.get("tables_sent_to_ai"),
+            "tables_in_snapshot": res.get("tables_in_snapshot"),
+            "ast_checks": list(val_meta.get("ast_checks") or []),
+            "reasoning_steps": list(res.get("reasoning_steps") or [])[:20],
+        }
+        struct_payload = (
+            res.get("structured_output")
+            if isinstance(res.get("structured_output"), dict) and res.get("structured_output")
+            else None
+        )
+        if in_db_store is not None:
+            saved_user, saved_assistant = in_db_store.save_scoped_exchange(
+                sess_map["internal_session_id"],
+                user_content=question,
+                assistant_content=answer_text,
+                idempotency_key=idemp_key or None,
+                sql_text=str(res.get("sql") or "").strip() or None,
+                referenced_tables=ref_tables,
+                summary_text=str(res.get("response_summary") or res.get("direct_reply") or "").strip() or None,
+                table_meta=_safe_table_meta(res),
+                structured_output=struct_payload,
+                trace=trace_payload,
+                snapshot_id=str(res.get("pinned_snapshot_id") or snap.id),
+                provider_used=str(res.get("provider_used") or "builtin"),
+                model_used=str(res.get("model_used") or ""),
+                duration_ms=float(res.get("duration_ms") or 0.0),
+                prior_legacy_messages=seed_legacy or None,
+            )
+        else:
+            saved_user, saved_assistant = request.app.state.project_sessions.append_exchange(
+                session_mapping_id=sess_map["id"],
+                user_content=question,
+                assistant_content=answer_text,
+                idempotency_key=idemp_key or None,
+                sql_text=str(res.get("sql") or "").strip() or None,
+                referenced_tables=ref_tables,
+                summary_text=str(res.get("response_summary") or res.get("direct_reply") or "").strip() or None,
+                table_meta=_safe_table_meta(res),
+                structured_output=struct_payload,
+                trace=trace_payload,
+                snapshot_id=res.get("pinned_snapshot_id") or snap.id,
+                prior_legacy_messages=seed_legacy or None,
+            )
 
         if not is_stream:
             body: dict[str, Any] = {
@@ -1623,12 +2468,27 @@ def build_project_routers(
                 ],
                 "session_id": ext_session_id,
                 "request_id": req_id,
+                "user_message_id": saved_user["id"],
+                "assistant_message_id": saved_assistant["id"],
             }
+            if rad_data:
+                body["rad_data"] = rad_data
             if usage is not None:
                 body["usage"] = usage
-            encoded = json.dumps(body).encode("utf-8")
+            encoded = json.dumps(body, default=str).encode("utf-8")
             if len(encoded) > max_bytes:
-                body["choices"][0]["message"]["content"] = answer_text[: max(1000, max_bytes // 2)] + "\n…[truncated]"
+                if "rows" in rad_data and isinstance(rad_data["rows"], list):
+                    rows_copy = list(rad_data["rows"])
+                    while rows_copy and len(encoded) > max_bytes:
+                        rows_copy = rows_copy[: max(0, len(rows_copy) // 2)]
+                        rad_data["rows"] = rows_copy
+                        rad_data["truncated"] = True
+                        body["rad_data"] = rad_data
+                        encoded = json.dumps(body, default=str).encode("utf-8")
+                if len(encoded) > max_bytes:
+                    body["choices"][0]["message"]["content"] = (
+                        answer_text[: max(1000, max_bytes // 2)] + "\n…[truncated]"
+                    )
             _log(
                 200,
                 provider_used=res.get("provider_used"),
@@ -1653,6 +2513,7 @@ def build_project_routers(
                 "object": "chat.completion.chunk",
                 "created": created_ts,
                 "model": "rad-project",
+                "session_id": ext_session_id,
                 "choices": [{"index": 0, "delta": {"role": "assistant"}, "finish_reason": None}],
             }
             yield f"data: {json.dumps(role_chunk)}\n\n"
@@ -1675,6 +2536,9 @@ def build_project_routers(
                 "object": "chat.completion.chunk",
                 "created": created_ts,
                 "model": "rad-project",
+                "session_id": ext_session_id,
+                "user_message_id": saved_user["id"],
+                "assistant_message_id": saved_assistant["id"],
                 "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
             }
             yield f"data: {json.dumps(finish_chunk)}\n\n"

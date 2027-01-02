@@ -51,19 +51,57 @@
   {% if err %}<div class="pj-notice is-err">{{ err }}</div>{% endif %}
 
   {% if once_secret %}
-  <div class="pj-secret-box">
-    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
-      <strong>Copy your Project Runtime API Key now (shown once only)</strong>
-      {% if once_key_info.name %}<span class="pj-pill is-info">{{ once_key_info.name }}</span>{% endif %}
-    </div>
-    <div class="pj-secret-val">
-      <span id="pj-once-secret">{{ once_secret }}</span>
-      <div style="display:flex;gap:6px;flex-shrink:0;">
-        <button type="button" class="pj-copy-btn" data-copy-target="pj-once-secret">Copy Key</button>
-        <button type="button" class="pj-copy-btn" data-copy-text="RAD_PROJECT_API_KEY={{ once_secret }}">Copy .env</button>
+  <!-- Floating Success Modal: Newly Created / Rotated API Key (SHOWN ONCE ONLY) -->
+  <div id="pjk-created-modal" class="pjk-modal-backdrop open" role="dialog" aria-modal="true" aria-labelledby="pjk-created-title">
+    <div class="pjk-modal">
+      <div class="pjk-modal-head">
+        <div class="pjk-modal-title" id="pjk-created-title">
+          <span class="pjk-success-ico">✓</span>
+          <span>{% if once_key_info.is_rotated %}API Key Rotated{% else %}API Key Created{% endif %}</span>
+          {% if once_key_info.name %}<span class="pj-pill is-info">{{ once_key_info.name }}</span>{% endif %}
+        </div>
+        <button type="button" class="pjk-modal-close" data-pjk-close="pjk-created-modal" data-pjk-clear-secret="pjk-once-secret-input" aria-label="Close">×</button>
+      </div>
+      <div class="pjk-modal-body">
+        <div class="pjk-warn-note">
+          <strong>Save this API key securely.</strong> You won't be able to view the full key again after closing this window.
+        </div>
+
+        <div class="pjk-key-box">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+            <span class="pjk-meta-lbl">Complete Generated API Key</span>
+            <button type="button" class="pj-copy-btn" data-pjk-toggle-secret="pjk-once-secret-input">Hide</button>
+          </div>
+          <div class="pjk-key-row">
+            <input id="pjk-once-secret-input" class="pjk-key-input" type="text" readonly value="{{ once_secret }}">
+            <button type="button" class="btn btn-primary btn-sm" data-pjk-copy="{{ once_secret }}">Copy Key</button>
+            <button type="button" class="btn btn-sm" data-pjk-copy="RAD_PROJECT_API_KEY={{ once_secret }}">Copy .env</button>
+          </div>
+        </div>
+
+        <div class="pjk-meta-grid">
+          <div class="pjk-meta-item">
+            <div class="pjk-meta-lbl">API Key Name</div>
+            <div class="pjk-meta-val">{{ once_key_info.name|default:"default" }}</div>
+          </div>
+          <div class="pjk-meta-item">
+            <div class="pjk-meta-lbl">Key Prefix</div>
+            <div class="pjk-meta-val mono">{{ once_key_info.prefix }}</div>
+          </div>
+          <div class="pjk-meta-item">
+            <div class="pjk-meta-lbl">Assigned Scopes</div>
+            <div class="pjk-meta-val mono">{{ once_key_info.scopes|join:", "|default:"chat" }}</div>
+          </div>
+          <div class="pjk-meta-item">
+            <div class="pjk-meta-lbl">Expires / RPM</div>
+            <div class="pjk-meta-val mono">{{ once_key_info.expires_at|default:"Never" }} &middot; {{ once_key_info.rate_limit_rpm|default:project.rate_limit_rpm }} RPM</div>
+          </div>
+        </div>
+      </div>
+      <div class="pjk-modal-foot">
+        <button type="button" class="btn btn-primary" data-pjk-close="pjk-created-modal" data-pjk-clear-secret="pjk-once-secret-input">Done</button>
       </div>
     </div>
-    <div class="pj-sub-note">For security, RAD-SDB stores only a keyed HMAC-SHA256 hash. Save this secret in your backend's <code>RAD_PROJECT_API_KEY</code> env var now — refreshing clears it permanently. You can <strong>Rotate</strong> anytime to generate a new visible secret.</div>
   </div>
   {% endif %}
 
@@ -386,39 +424,86 @@
     {% endif %}
   </section>
 
-  <section class="card">
-    <div class="pj-section-head">
-      <h2 class="section-title" style="margin:0;">Allowed Tables &amp; Blocked Columns</h2>
-      <div style="display:flex;gap:6px;">
-        <button type="button" id="pj-allow-all" class="btn btn-sm">Allow All</button>
-        <button type="button" id="pj-allow-none" class="btn btn-sm">Clear All</button>
+  <section class="card" style="padding:0;overflow:hidden;">
+    <div style="padding:16px 18px 10px;">
+      <div class="pj-section-head">
+        <div>
+          <h2 class="section-title" style="margin:0;">Allowed Tables for Chat &amp; Blocked Columns</h2>
+          <p class="pj-sub-note" style="margin:4px 0 0;">Enforced deterministically inside the SQLGlot AST validator (fail-closed if empty). Wildcard <code>SELECT *</code> is automatically rejected on tables with blocked columns.</p>
+        </div>
+        {% if table_rows %}
+        <span id="pj-cat-stats" class="pj-pill is-info">{{ allowed_table_names|length }} allowed / {{ table_rows|length }} total</span>
+        {% endif %}
       </div>
     </div>
-    <p class="pj-sub-note" style="margin-bottom:10px;">Enforced deterministically inside the SQLGlot AST validator (fail-closed if empty). Wildcard <code>SELECT *</code> is automatically rejected on tables with blocked columns.</p>
     {% if table_rows %}
-    <form method="post" action="/projects/{{ project.id }}/permissions/">
+    <form method="post" action="/projects/{{ project.id }}/permissions/" id="pj-permissions-form">
       {% csrf_token %}
-      <div class="table-wrap">
-        <table class="pj-table">
-          <thead><tr><th>Allow</th><th>Table</th><th>Type</th><th>Cols</th><th>Blocked / Sensitive Columns (comma-separated)</th></tr></thead>
-          <tbody>
+      <input type="hidden" name="permissions_json" id="pj-permissions-json" value="">
+
+      <div class="pjk-toolbar" style="border-top:1px solid #e2e8f0;">
+        <input type="search" id="pj-cat-search" class="pjk-search" placeholder="Search tables to allow for chat (e.g. orders, users, po_)…" aria-label="Search tables">
+        <div class="pjk-filter-group">
+          <button type="button" class="pjk-filter-pill active" data-cat-status="all">All</button>
+          <button type="button" class="pjk-filter-pill" data-cat-status="udb">UDB Metadata</button>
+          <button type="button" class="pjk-filter-pill" data-cat-status="allowed">Allowed</button>
+          <button type="button" class="pjk-filter-pill" data-cat-status="denied">Not Allowed</button>
+          <select id="pj-cat-type" class="pjk-sort" aria-label="Filter by object type">
+            <option value="all">All Types</option>
+            <option value="table">Tables</option>
+            <option value="view">Views</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="pj-cat-actions-bar">
+        <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+          <button type="button" id="pj-allow-visible" class="btn btn-sm">Allow Filtered</button>
+          <button type="button" id="pj-clear-visible" class="btn btn-sm">Clear Filtered</button>
+          <span class="muted" style="font-size:12px;">|</span>
+          <button type="button" id="pj-allow-all" class="btn btn-sm">Allow All</button>
+          <button type="button" id="pj-allow-none" class="btn btn-sm">Clear All</button>
+        </div>
+        <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
+          <span id="pj-cat-visible-count" class="muted" style="font-size:12px;">Showing {{ table_rows|length }} of {{ table_rows|length }}</span>
+          <button class="btn btn-primary btn-sm" type="submit" style="height:32px;padding:0 14px;">Save Table &amp; Column Policy</button>
+        </div>
+      </div>
+
+      <div class="table-wrap pj-cat-table-wrap">
+        <table class="pj-table" id="pj-cat-table">
+          <thead><tr><th style="width:60px;">Allow</th><th>Table</th><th style="width:90px;">Type</th><th style="width:64px;">Cols</th><th>Blocked / Sensitive Columns (comma-separated)</th></tr></thead>
+          <tbody id="pj-cat-tbody">
             {% for t in table_rows %}
-            <tr>
+            <tr class="pj-cat-row"
+                data-cat-table="{{ t.table_name|lower }}"
+                data-cat-schema="{{ t.schema_name|lower }}"
+                data-cat-type="{{ t.object_type|lower }}"
+                data-cat-udb="{% if t.is_udb %}1{% else %}0{% endif %}"
+                data-cat-search="{% if t.schema_name %}{{ t.schema_name|lower }}.{% endif %}{{ t.table_name|lower }} {{ t.object_type|lower }}{% if t.is_udb %} udb metadata{% endif %}">
               <td>
                 <input type="hidden" name="all_tables" value="{{ t.table_name }}">
                 <input type="hidden" name="all_schemas" value="{{ t.schema_name }}">
-                <input type="checkbox" name="allowed_tables" value="{{ t.table_name }}" {% if t.is_allowed %}checked{% endif %}>
+                <input class="pjk-checkbox pj-cat-allow-cb" type="checkbox" name="allowed_tables" value="{{ t.table_name }}" {% if t.is_allowed %}checked{% endif %}>
               </td>
-              <td class="mono">{% if t.schema_name %}{{ t.schema_name }}.{% endif %}{{ t.table_name }}</td>
+              <td class="mono">
+                {% if t.schema_name %}{{ t.schema_name }}.{% endif %}{{ t.table_name }}
+                {% if t.is_udb %}<span class="pj-pill is-info" style="margin-left:6px;">UDB Metadata</span>{% endif %}
+              </td>
               <td><span class="badge">{{ t.object_type }}</span></td>
               <td class="mono muted">{{ t.column_count }}</td>
-              <td><input name="blocked_{{ t.table_name }}" value="{{ t.blocked_columns }}" placeholder="e.g. password_hash, ssn" style="width:100%;"></td>
+              <td><input class="pj-cat-blocked-in" name="blocked_{{ t.table_name }}" value="{{ t.blocked_columns }}" placeholder="e.g. password_hash, ssn" style="width:100%;"></td>
             </tr>
             {% endfor %}
           </tbody>
         </table>
+        <div id="pj-cat-no-match" class="muted is-hidden" style="padding:28px;text-align:center;font-size:13px;">No tables match your search or filter.</div>
       </div>
-      <button class="btn btn-primary btn-sm" type="submit" style="margin-top:12px;">Save Table &amp; Column Policy</button>
+
+      <div class="pj-cat-footer-bar">
+        <span class="muted" style="font-size:12px;">Hidden/filtered rows keep their current checkbox state when saving.</span>
+        <button class="btn btn-primary btn-sm" type="submit" style="height:34px;padding:0 16px;">Save Table &amp; Column Policy</button>
+      </div>
     </form>
     {% else %}
     <div class="empty-state" style="padding:20px;"><div class="empty-state-sub">Bind a source and scan/activate a snapshot to configure table permissions.</div></div>
@@ -725,75 +810,341 @@
   </div>
   {% endif %}
 
-  <!-- TAB: API KEYS (Full Lifecycle: Create, Copy Prefix/ID, Rename/Edit, Rotate, Revoke, Delete) -->
+  <!-- TAB: API KEYS (Stripe / Gemini-style Developer Console) -->
   {% if tab == 'keys' %}
-  <div class="pj-notice" style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
-    <span><strong>Security Note:</strong> Full API secrets are shown <strong>once</strong> at creation/rotation and stored only as HMAC-SHA256 hashes. Use <strong>Rotate</strong> to issue a fresh visible key anytime.</span>
-    <span class="pj-pill is-info">{{ project.active_key_count|default:0 }} Active</span>
+  <div class="pjk-header">
+    <div>
+      <h2 class="pjk-header-title">
+        API Keys
+        <span class="pj-pill is-ok">{{ project.active_key_count|default:0 }} Active</span>
+        <span class="pj-pill">{{ project.api_keys|length }} Total</span>
+      </h2>
+      <p class="pjk-header-sub">Project-scoped runtime keys are stored strictly as keyed HMAC-SHA256 hashes. Full secrets are shown <strong>once</strong> on creation or rotation.</p>
+    </div>
+    <button type="button" class="btn btn-primary" id="pjk-open-create-btn" style="height:36px;padding:0 16px;">+ Create API Key</button>
   </div>
-  <section class="card">
-    <h2 class="section-title">Generate Runtime API Key</h2>
-    <form method="post" action="/projects/{{ project.id }}/keys/" style="display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end;">
-      {% csrf_token %}<input type="hidden" name="action" value="create">
-      <label class="field" style="margin:0;min-width:200px;">Key Label<input name="name" value="backend-key" required placeholder="e.g. erp-prod-backend"></label>
-      <label class="field" style="margin:0;">Expires In (days)<input name="expires_in_days" type="number" min="1" max="3650" placeholder="Never"></label>
-      <label class="field" style="margin:0;">Per-Key RPM (optional)<input name="rate_limit_rpm" type="number" min="1" max="10000" placeholder="{{ project.rate_limit_rpm }}"></label>
-      <button class="btn btn-primary" type="submit" style="height:34px;padding:0 16px;">+ Generate Key</button>
-    </form>
-  </section>
-  <section class="card">
-    <h2 class="section-title">Issued Runtime API Keys ({{ project.api_keys|length }})</h2>
+
+  <section class="card" style="padding:0;overflow:hidden;">
+    <div class="pjk-toolbar">
+      <input type="search" id="pjk-search-input" class="pjk-search" placeholder="Search by key name, prefix, or ID…">
+      <div class="pjk-filter-group">
+        <button type="button" class="pjk-filter-pill active" data-pjk-status-filter="all">All</button>
+        <button type="button" class="pjk-filter-pill" data-pjk-status-filter="active">Active</button>
+        <button type="button" class="pjk-filter-pill" data-pjk-status-filter="expired">Expired</button>
+        <button type="button" class="pjk-filter-pill" data-pjk-status-filter="revoked">Revoked</button>
+        <select id="pjk-sort-select" class="pjk-sort" aria-label="Sort API keys">
+          <option value="newest">Newest first</option>
+          <option value="oldest">Oldest first</option>
+          <option value="name">Name (A–Z)</option>
+        </select>
+      </div>
+    </div>
+
     <div class="table-wrap">
-      <table class="pj-table">
-        <thead><tr><th>Label &amp; Key ID</th><th>Prefix (Copyable)</th><th>Scopes</th><th>RPM</th><th>Status</th><th>Last Used</th><th style="text-align:right;">Actions</th></tr></thead>
-        <tbody>
-          {% for k in project.api_keys %}
+      <table class="pj-table" id="pjk-keys-table">
+        <thead>
           <tr>
+            <th>Name</th>
+            <th>Key</th>
+            <th>Scopes</th>
+            <th>Created</th>
+            <th>Expires</th>
+            <th>RPM</th>
+            <th>Status</th>
+            <th>Last Used</th>
+            <th style="text-align:right;">Actions</th>
+          </tr>
+        </thead>
+        <tbody id="pjk-keys-tbody">
+          {% for k in project.api_keys %}
+          <tr class="pjk-key-row-item"
+              data-key-status="{{ k.status }}"
+              data-key-name="{{ k.name|lower }}"
+              data-key-created="{{ k.created_at|default:'' }}"
+              data-search="{{ k.name|lower }} {{ k.key_prefix|lower }} {{ k.id|lower }}">
             <td>
-              <strong>{{ k.name }}</strong>
-              <div style="display:flex;align-items:center;gap:5px;margin-top:2px;">
-                <span class="mono muted" style="font-size:11px;">{{ k.id|slice:":16" }}</span>
-                <button type="button" class="pj-copy-btn" data-copy-text="{{ k.id }}">Copy ID</button>
-              </div>
+              <strong style="color:#0f172a;">{{ k.name }}</strong>
+              <div class="mono muted" style="font-size:10.5px;margin-top:2px;">{{ k.id|slice:":16" }}</div>
             </td>
             <td style="white-space:nowrap;">
-              <span class="mono">{{ k.key_prefix }}_••••</span>
-              <button type="button" class="pj-copy-btn" data-copy-text="{{ k.key_prefix }}">Copy</button>
+              <span class="mono" style="color:#334155;">{{ k.key_prefix }}_••••••••</span>
             </td>
-            <td class="mono">{{ k.scopes|join:", " }}</td>
-            <td class="mono muted">{{ k.rate_limit_rpm|default:project.rate_limit_rpm }}</td>
-            <td><span class="pj-pill {% if k.status == 'active' %}is-ok{% elif k.status == 'revoked' or k.status == 'expired' %}is-err{% endif %}">{{ k.status }}</span></td>
-            <td class="mono muted">{% if k.last_used_at %}{{ k.last_used_at|slice:":19" }}{% else %}Never{% endif %}</td>
+            <td>
+              {% for sc in k.scopes %}<span class="pjk-scope-pill">{{ sc }}</span>{% endfor %}
+            </td>
+            <td class="mono muted" style="font-size:11.5px;white-space:nowrap;">{{ k.created_at|slice:":10"|default:"—" }}</td>
+            <td class="mono muted" style="font-size:11.5px;white-space:nowrap;">{% if k.expires_at %}{{ k.expires_at|slice:":10" }}{% else %}Never{% endif %}</td>
+            <td class="mono muted" style="font-size:11.5px;">{{ k.rate_limit_rpm|default:project.rate_limit_rpm }}</td>
+            <td>
+              <span class="pj-pill {% if k.status == 'active' %}is-ok{% elif k.status == 'revoked' %}is-err{% elif k.status == 'expired' %}is-warn{% endif %}">{{ k.status|title }}</span>
+            </td>
+            <td class="mono muted" style="font-size:11.5px;white-space:nowrap;">{% if k.last_used_at %}{{ k.last_used_at|slice:":16" }}{% else %}Never{% endif %}</td>
             <td style="text-align:right;white-space:nowrap;">
-              <button type="button" class="btn btn-sm" data-toggle-edit-key="{{ k.id }}">Edit / Rename</button>
+              <button type="button" class="btn btn-sm"
+                      data-open-edit-key="{{ k.id }}"
+                      data-key-name="{{ k.name }}"
+                      data-key-prefix="{{ k.key_prefix }}"
+                      data-key-scopes="{{ k.scopes|join:',' }}"
+                      data-key-rpm="{{ k.rate_limit_rpm|default:'' }}"
+                      data-key-status="{{ k.status }}"
+                      data-key-created="{{ k.created_at|slice:':19'|default:'—' }}"
+                      data-key-expires="{% if k.expires_at %}{{ k.expires_at|slice:':10' }}{% else %}Never{% endif %}"
+                      data-key-last-used="{% if k.last_used_at %}{{ k.last_used_at|slice:':19' }}{% else %}Never{% endif %}">Edit</button>
               {% if k.status == 'active' %}
-              <form method="post" action="/projects/{{ project.id }}/keys/" class="inline-form">{% csrf_token %}<input type="hidden" name="action" value="rotate"><input type="hidden" name="key_id" value="{{ k.id }}"><button class="btn btn-sm" type="submit">Rotate</button></form>
-              <form method="post" action="/projects/{{ project.id }}/keys/" class="inline-form">{% csrf_token %}<input type="hidden" name="action" value="revoke"><input type="hidden" name="key_id" value="{{ k.id }}"><button class="btn btn-sm" type="submit">Revoke</button></form>
+              <button type="button" class="btn btn-sm"
+                      data-pjk-confirm-action="rotate"
+                      data-pjk-confirm-key-id="{{ k.id }}"
+                      data-pjk-confirm-title="Rotate API Key '{{ k.name }}'?"
+                      data-pjk-confirm-msg="This immediately revokes the existing key ({{ k.key_prefix }}_••••) and generates a new replacement secret. Any application using the old key will receive HTTP 401 until updated."
+                      data-pjk-confirm-label="Rotate Key">Rotate</button>
+              <button type="button" class="btn btn-sm"
+                      data-pjk-confirm-action="revoke"
+                      data-pjk-confirm-key-id="{{ k.id }}"
+                      data-pjk-confirm-title="Revoke API Key '{{ k.name }}'?"
+                      data-pjk-confirm-msg="Revoking immediately blocks authentication for {{ k.key_prefix }}_••••. This cannot be undone."
+                      data-pjk-confirm-label="Revoke Key"
+                      data-pjk-confirm-danger="1">Revoke</button>
               {% endif %}
-              <form method="post" action="/projects/{{ project.id }}/keys/" class="inline-form" data-confirm-msg="Permanently delete key {{ k.name }}? Any caller using it will immediately receive 401.">
-                {% csrf_token %}<input type="hidden" name="action" value="delete"><input type="hidden" name="key_id" value="{{ k.id }}">
-                <button class="btn btn-danger btn-sm" type="submit">Delete</button>
-              </form>
-            </td>
-          </tr>
-          <tr id="pjk-edit-{{ k.id }}" class="pjk-edit-row">
-            <td colspan="7">
-              <form method="post" action="/projects/{{ project.id }}/keys/" class="pjk-edit-form">
-                {% csrf_token %}<input type="hidden" name="action" value="edit"><input type="hidden" name="key_id" value="{{ k.id }}">
-                <label class="field" style="margin:0;min-width:200px;">Rename Label<input name="name" value="{{ k.name }}" required></label>
-                <label class="field" style="margin:0;width:150px;">Per-Key RPM (blank = inherit)<input name="rate_limit_rpm" type="number" min="1" max="10000" value="{{ k.rate_limit_rpm|default:'' }}"></label>
-                <button class="btn btn-primary btn-sm" type="submit" style="height:33px;">Save Changes</button>
-                <button class="btn btn-sm" type="button" data-toggle-edit-key="{{ k.id }}" style="height:33px;">Cancel</button>
-              </form>
+              <button type="button" class="btn btn-danger btn-sm"
+                      data-pjk-confirm-action="delete"
+                      data-pjk-confirm-key-id="{{ k.id }}"
+                      data-pjk-confirm-title="Delete API Key '{{ k.name }}'?"
+                      data-pjk-confirm-msg="Permanently deletes this API key record. Your project and database will NOT be deleted, and callers using this key immediately receive HTTP 401."
+                      data-pjk-confirm-label="Delete Key"
+                      data-pjk-confirm-danger="1">Delete</button>
             </td>
           </tr>
           {% empty %}
-          <tr><td colspan="7" class="muted" style="padding:18px;text-align:center;">No runtime keys issued yet. Click <strong>+ Generate Key</strong> above to create one.</td></tr>
+          <tr id="pjk-empty-row">
+            <td colspan="9" style="padding:36px 20px;text-align:center;">
+              <div style="font-weight:700;color:#0f172a;font-size:14px;">No API keys created yet</div>
+              <div class="muted" style="font-size:12.5px;margin:4px 0 12px;">Create a project-scoped runtime key to connect external applications to <code>/v1/chat/completions</code>.</div>
+              <button type="button" class="btn btn-primary btn-sm" data-pjk-trigger-create="1">+ Create API Key</button>
+            </td>
+          </tr>
           {% endfor %}
         </tbody>
       </table>
+      <div id="pjk-no-match" class="muted is-hidden" style="padding:26px;text-align:center;font-size:13px;">No API keys match your search or status filter.</div>
     </div>
   </section>
+
+  <!-- Modal 1: Create API Key -->
+  <div id="pjk-create-modal" class="pjk-modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="pjk-create-title" hidden>
+    <div class="pjk-modal">
+      <div class="pjk-modal-head">
+        <div class="pjk-modal-title-wrap">
+          <span class="pjk-head-icon" aria-hidden="true">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/></svg>
+          </span>
+          <div>
+            <div class="pjk-modal-title" id="pjk-create-title">Create API Key</div>
+            <div class="pjk-head-sub">Generate a secure project-scoped API credential.</div>
+          </div>
+        </div>
+        <button type="button" class="pjk-modal-close" data-pjk-close="pjk-create-modal" aria-label="Close">×</button>
+      </div>
+      <form method="post" action="/projects/{{ project.id }}/keys/">
+        {% csrf_token %}
+        <input type="hidden" name="action" value="create">
+        <div class="pjk-modal-body">
+          <div>
+            <div class="pjk-section-head">Basic Information</div>
+            <label class="pjk-field">API Key Name <span class="pjk-req">*</span>
+              <input class="pjk-input" name="name" required maxlength="128" placeholder="e.g. production-erp-backend">
+            </label>
+          </div>
+
+          <div class="pjk-two-col">
+            <div>
+              <div class="pjk-section-head">Expiration</div>
+              <select class="pjk-select" name="expiration_mode" id="pjk-create-exp-mode">
+                <option value="never">Never expires</option>
+                <option value="7">7 days</option>
+                <option value="30" selected>30 days</option>
+                <option value="60">60 days</option>
+                <option value="90">90 days</option>
+                <option value="custom">Custom expiration date</option>
+              </select>
+              <input class="pjk-input" type="date" name="expires_custom_date" id="pjk-create-exp-date" style="margin-top:8px;display:none;">
+            </div>
+            <div>
+              <div class="pjk-section-head">Rate Limit (RPM)</div>
+              <input class="pjk-input" name="rate_limit_rpm" type="number" min="1" max="10000" placeholder="Inherit default ({{ project.rate_limit_rpm }})">
+              <div class="pjk-field-hint">Leave blank to inherit project default ({{ project.rate_limit_rpm }} req/min).</div>
+            </div>
+          </div>
+
+          <div>
+            <div class="pjk-section-head">Permissions / Scopes</div>
+            <div class="pjk-scope-list">
+              <label class="pjk-scope-card">
+                <input class="pjk-checkbox" type="checkbox" name="scopes" value="chat" checked>
+                <span class="pjk-scope-text">
+                  <span class="pjk-scope-card-title">Chat</span>
+                  <span class="pjk-scope-card-desc">Call <code>/v1/chat/completions</code></span>
+                </span>
+              </label>
+              <label class="pjk-scope-card">
+                <input class="pjk-checkbox" type="checkbox" name="scopes" value="metadata:read">
+                <span class="pjk-scope-text">
+                  <span class="pjk-scope-card-title">Metadata Read</span>
+                  <span class="pjk-scope-card-desc">Read project &amp; catalog status</span>
+                </span>
+              </label>
+              <label class="pjk-scope-card">
+                <input class="pjk-checkbox" type="checkbox" name="scopes" value="schema:read">
+                <span class="pjk-scope-text">
+                  <span class="pjk-scope-card-title">Schema Read</span>
+                  <span class="pjk-scope-card-desc">Read allowed table metadata</span>
+                </span>
+              </label>
+            </div>
+          </div>
+        </div>
+        <div class="pjk-modal-foot">
+          <button type="button" class="btn pjk-btn" data-pjk-close="pjk-create-modal">Cancel</button>
+          <button type="submit" class="btn btn-primary pjk-btn">Create API Key</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Modal 3: Edit API Key & Details (non-secret metadata only; full secret is NEVER recoverable) -->
+  <div id="pjk-edit-modal" class="pjk-modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="pjk-edit-title" hidden>
+    <div class="pjk-modal">
+      <div class="pjk-modal-head">
+        <div class="pjk-modal-title-wrap">
+          <span class="pjk-head-icon" aria-hidden="true">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/></svg>
+          </span>
+          <div>
+            <div class="pjk-modal-title" id="pjk-edit-title">
+              <span>Edit API Key</span>
+              <span id="pjk-edit-status-pill" class="pj-pill is-ok">Active</span>
+            </div>
+            <div class="pjk-head-sub">Manage configuration, permissions, expiration, and rotation.</div>
+          </div>
+        </div>
+        <button type="button" class="pjk-modal-close" data-pjk-close="pjk-edit-modal" aria-label="Close">×</button>
+      </div>
+      <form method="post" action="/projects/{{ project.id }}/keys/" id="pjk-edit-modal-form">
+        {% csrf_token %}
+        <input type="hidden" name="action" value="edit">
+        <input type="hidden" name="key_id" id="pjk-edit-key-id" value="">
+        <div class="pjk-modal-body">
+          <div class="pjk-key-box">
+            <div class="pjk-key-box-top">
+              <span class="pjk-meta-lbl">Secret Management</span>
+              <button type="button" class="btn btn-sm pjk-btn-sm" id="pjk-edit-rotate-btn">Rotate Key</button>
+            </div>
+            <div class="pjk-key-row">
+              <input id="pjk-edit-masked-key" class="pjk-key-input" type="text" readonly value="rad_pk_••••">
+              <button type="button" class="btn btn-sm pjk-btn-sm" id="pjk-edit-copy-prefix">Copy Prefix</button>
+              <button type="button" class="btn btn-sm pjk-btn-sm" id="pjk-edit-copy-id">Copy ID</button>
+            </div>
+            <div class="pjk-field-hint" style="margin:0;">The original secret cannot be recovered after creation. Rotate this key to generate a replacement secret.</div>
+          </div>
+
+          <div class="pjk-meta-grid">
+            <div class="pjk-meta-item"><div class="pjk-meta-lbl">Key ID</div><div class="pjk-meta-val mono" id="pjk-meta-id">—</div></div>
+            <div class="pjk-meta-item"><div class="pjk-meta-lbl">Key Prefix</div><div class="pjk-meta-val mono" id="pjk-meta-prefix">—</div></div>
+            <div class="pjk-meta-item"><div class="pjk-meta-lbl">Created</div><div class="pjk-meta-val mono" id="pjk-meta-created">—</div></div>
+            <div class="pjk-meta-item"><div class="pjk-meta-lbl">Last Used</div><div class="pjk-meta-val mono" id="pjk-meta-last-used">—</div></div>
+            <div class="pjk-meta-item"><div class="pjk-meta-lbl">Current Expiration</div><div class="pjk-meta-val mono" id="pjk-meta-expires">—</div></div>
+            <div class="pjk-meta-item"><div class="pjk-meta-lbl">Status</div><div class="pjk-meta-val" id="pjk-meta-status">—</div></div>
+          </div>
+
+          <div class="pjk-two-col">
+            <label class="pjk-field">API Key Name <span class="pjk-req">*</span>
+              <input class="pjk-input" name="name" id="pjk-edit-name" required maxlength="128">
+            </label>
+            <label class="pjk-field">Per-Key RPM (blank = inherit)
+              <input class="pjk-input" name="rate_limit_rpm" id="pjk-edit-rpm" type="number" min="1" max="10000" placeholder="Inherit ({{ project.rate_limit_rpm }})">
+            </label>
+          </div>
+
+          <div>
+            <div class="pjk-section-head">Update Expiration</div>
+            <select class="pjk-select" name="expiration_mode" id="pjk-edit-exp-mode">
+              <option value="keep">Keep current expiration</option>
+              <option value="never">Never expires</option>
+              <option value="7">7 days from now</option>
+              <option value="30">30 days from now</option>
+              <option value="60">60 days from now</option>
+              <option value="90">90 days from now</option>
+              <option value="custom">Custom expiration date</option>
+            </select>
+            <input class="pjk-input" type="date" name="expires_custom_date" id="pjk-edit-exp-date" style="margin-top:8px;display:none;">
+          </div>
+
+          <div>
+            <div class="pjk-section-head">Permissions / Scopes</div>
+            <div class="pjk-scope-list">
+              <label class="pjk-scope-card">
+                <input class="pjk-checkbox" type="checkbox" name="scopes" value="chat" data-pjk-edit-scope="chat">
+                <span class="pjk-scope-text">
+                  <span class="pjk-scope-card-title">Chat</span>
+                  <span class="pjk-scope-card-desc">Call <code>/v1/chat/completions</code></span>
+                </span>
+              </label>
+              <label class="pjk-scope-card">
+                <input class="pjk-checkbox" type="checkbox" name="scopes" value="metadata:read" data-pjk-edit-scope="metadata:read">
+                <span class="pjk-scope-text">
+                  <span class="pjk-scope-card-title">Metadata Read</span>
+                  <span class="pjk-scope-card-desc">Read project &amp; catalog status</span>
+                </span>
+              </label>
+              <label class="pjk-scope-card">
+                <input class="pjk-checkbox" type="checkbox" name="scopes" value="schema:read" data-pjk-edit-scope="schema:read">
+                <span class="pjk-scope-text">
+                  <span class="pjk-scope-card-title">Schema Read</span>
+                  <span class="pjk-scope-card-desc">Read allowed table metadata</span>
+                </span>
+              </label>
+            </div>
+          </div>
+        </div>
+        <div class="pjk-modal-foot-split">
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button type="button" class="btn btn-sm pjk-btn-warn" id="pjk-edit-revoke-btn">Revoke Key</button>
+            <button type="button" class="btn btn-danger btn-sm pjk-btn-sm" id="pjk-edit-delete-btn">Delete Key</button>
+          </div>
+          <div style="display:flex;gap:8px;">
+            <button type="button" class="btn pjk-btn" data-pjk-close="pjk-edit-modal">Close</button>
+            <button type="submit" class="btn btn-primary pjk-btn">Save Changes</button>
+          </div>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Modal 4: Custom Confirmation Dialog (Rotate / Revoke / Delete — zero raw browser confirm()) -->
+  <div id="pjk-confirm-modal" class="pjk-modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="pjk-confirm-title" hidden>
+    <div class="pjk-modal" style="max-width:460px;">
+      <div class="pjk-modal-head">
+        <div class="pjk-modal-title-wrap">
+          <span class="pjk-danger-ico" id="pjk-confirm-ico">!</span>
+          <div class="pjk-modal-title" id="pjk-confirm-title">Confirm Action</div>
+        </div>
+        <button type="button" class="pjk-modal-close" data-pjk-close="pjk-confirm-modal" aria-label="Close">×</button>
+      </div>
+      <form method="post" action="/projects/{{ project.id }}/keys/" id="pjk-confirm-form">
+        {% csrf_token %}
+        <input type="hidden" name="action" id="pjk-confirm-action-input" value="">
+        <input type="hidden" name="key_id" id="pjk-confirm-key-id-input" value="">
+        <div class="pjk-modal-body">
+          <p id="pjk-confirm-msg" style="margin:0;font-size:13px;line-height:1.55;color:#334155;"></p>
+        </div>
+        <div class="pjk-modal-foot">
+          <button type="button" class="btn pjk-btn" data-pjk-close="pjk-confirm-modal">Cancel</button>
+          <button type="submit" class="btn btn-primary pjk-btn" id="pjk-confirm-submit-btn">Confirm</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <div id="pjk-toast" class="pjk-toast" role="status" aria-live="polite"></div>
   {% endif %}
 
   <!-- TAB: ACCESS POLICY (Interactive Trust Cards, Toggles, HMAC Helper & Role Table Chips) -->
@@ -841,21 +1192,67 @@
           </details>
         </div>
 
-        <div class="pj-section-label" style="margin-bottom:8px;">2. Security &amp; Diagnostics Flags</div>
+        <div class="pj-section-label" style="margin-bottom:6px;">2. External App Output Access Rules</div>
+        <p class="pj-sub-note" style="margin:0 0 8px;">Choose exactly which AI Chat sections external apps receive from <code>POST /v1/chat/completions</code> (both in <code>message.content</code> and <code>rad_data</code>). Disabled sections are completely omitted.</p>
+        <div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px;">
+          <span class="pj-pill {% if project.expose_response is not False %}is-ok{% else %}is-muted{% endif %}">Response: {% if project.expose_response is not False %}ON{% else %}OFF{% endif %}</span>
+          <span class="pj-pill {% if project.expose_sql %}is-ok{% else %}is-muted{% endif %}">SQL: {% if project.expose_sql %}ON{% else %}OFF{% endif %}</span>
+          <span class="pj-pill {% if project.expose_tables %}is-ok{% else %}is-muted{% endif %}">Tables: {% if project.expose_tables %}ON{% else %}OFF{% endif %}</span>
+          <span class="pj-pill {% if project.expose_structure %}is-ok{% else %}is-muted{% endif %}">Structure: {% if project.expose_structure %}ON{% else %}OFF{% endif %}</span>
+          <span class="pj-pill {% if project.expose_trace %}is-ok{% else %}is-muted{% endif %}">Trace: {% if project.expose_trace %}ON{% else %}OFF{% endif %}</span>
+        </div>
+
+        <input type="hidden" name="expose_response_present" value="1">
+        <label class="pjp-toggle-row">
+          <div>
+            <div class="pjp-toggle-row-title">Response / Summary</div>
+            <div class="pjp-toggle-row-sub">Includes the plain-text AI answer, direct replies, and clarifying questions.</div>
+          </div>
+          <span class="pjp-switch"><input type="checkbox" name="expose_response" value="1" {% if project.expose_response is not False %}checked{% endif %}><span class="pjp-slider"></span></span>
+        </label>
+
         <input type="hidden" name="expose_sql_present" value="1">
         <label class="pjp-toggle-row">
           <div>
-            <div class="pjp-toggle-row-title">Show SQL Preview in Workspace Chat</div>
-            <div class="pjp-toggle-row-sub">Displays validated SQL inside the admin Workspace Chat SQL tab.</div>
+            <div class="pjp-toggle-row-title">SQL Query</div>
+            <div class="pjp-toggle-row-sub">Includes the validated read-only SQL query in external API responses and Workspace Chat SQL tab.</div>
           </div>
           <span class="pjp-switch"><input type="checkbox" name="expose_sql" value="1" {% if project.expose_sql %}checked{% endif %}><span class="pjp-slider"></span></span>
         </label>
 
+        <input type="hidden" name="expose_tables_present" value="1">
+        <label class="pjp-toggle-row">
+          <div>
+            <div class="pjp-toggle-row-title">Tables / Rows</div>
+            <div class="pjp-toggle-row-sub">Returns actual table rows &amp; columns as a Markdown table and <code>rad_data.rows</code> (capped by Max Rows = {{ project.max_rows }}).</div>
+          </div>
+          <span class="pjp-switch"><input type="checkbox" name="expose_tables" value="1" {% if project.expose_tables %}checked{% endif %}><span class="pjp-slider"></span></span>
+        </label>
+
+        <input type="hidden" name="expose_structure_present" value="1">
+        <label class="pjp-toggle-row">
+          <div>
+            <div class="pjp-toggle-row-title">Structured Output</div>
+            <div class="pjp-toggle-row-sub">Includes dynamic JSON metadata (<code>structured_output</code>) matching the AI Chat Structure tab.</div>
+          </div>
+          <span class="pjp-switch"><input type="checkbox" name="expose_structure" value="1" {% if project.expose_structure %}checked{% endif %}><span class="pjp-slider"></span></span>
+        </label>
+
+        <input type="hidden" name="expose_trace_present" value="1">
+        <label class="pjp-toggle-row">
+          <div>
+            <div class="pjp-toggle-row-title">Trace / Reasoning</div>
+            <div class="pjp-toggle-row-sub">Includes request ID, snapshot ID, model, latency, AST checks, and reasoning steps matching the AI Chat Trace tab.</div>
+          </div>
+          <span class="pjp-switch"><input type="checkbox" name="expose_trace" value="1" {% if project.expose_trace %}checked{% endif %}><span class="pjp-slider"></span></span>
+        </label>
+
+        <div class="pj-section-label" style="margin:14px 0 8px;">3. System Catalog Safety</div>
         <input type="hidden" name="allow_system_catalogs_present" value="1">
         <label class="pjp-toggle-row">
           <div>
             <div class="pjp-toggle-row-title">Allow System Catalog Views</div>
-            <div class="pjp-toggle-row-sub">Permits <code>information_schema</code> / <code>sqlite_master</code> queries (recommended OFF).</div>
+            <div class="pjp-toggle-row-sub">Permits <code>information_schema</code> / <code>sqlite_master</code> queries (needed for schema count/list questions).</div>
           </div>
           <span class="pjp-switch"><input type="checkbox" name="allow_system_catalogs" value="1" {% if project.allow_system_catalogs %}checked{% endif %}><span class="pjp-slider"></span></span>
         </label>
@@ -939,6 +1336,69 @@
 
   <!-- TAB: REQUESTS & AUDIT -->
   {% if tab == 'logs' %}
+  <section class="card" style="padding:14px 16px;">
+    <div class="pj-section-head" style="margin-bottom:10px;">
+      <div>
+        <h2 class="section-title" style="margin:0;">Centralized External Chat History</h2>
+        <div class="pj-sub-note">All conversations saved centrally in RAD-SDB (<code>control.db</code> → <code>project_chat_messages</code>) from external apps calling <code>/v1/sessions</code> &amp; <code>/v1/chat/completions</code>.</div>
+      </div>
+      <span class="pj-pill is-info">{{ external_sessions|length }} session{{ external_sessions|length|pluralize }}</span>
+    </div>
+    <div class="table-wrap">
+      <table class="pj-table">
+        <thead><tr><th>Updated</th><th>User</th><th>Title</th><th>Session ID</th><th>Msgs</th><th style="text-align:right;">Transcript</th></tr></thead>
+        <tbody>
+          {% for s in external_sessions %}
+          <tr>
+            <td class="mono muted">{{ s.updated_at|default:""|slice:":19" }}</td>
+            <td class="mono">{{ s.user }}</td>
+            <td><strong>{{ s.title }}</strong>{% if s.last_message %}<div class="pj-sub-note" style="margin:2px 0 0;max-width:340px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">{{ s.last_message }}</div>{% endif %}</td>
+            <td class="mono muted">{{ s.session_id|slice:":20" }}</td>
+            <td class="mono">{{ s.message_count }}</td>
+            <td style="text-align:right;">
+              {% if s.message_count > 0 %}
+              <a class="btn btn-sm" href="/projects/{{ project.id }}/?tab=logs&chat_session={{ s.session_id|urlencode }}&chat_user={{ s.user|urlencode }}">View</a>
+              {% else %}
+              <span class="muted" style="font-size:11px;">Empty</span>
+              {% endif %}
+            </td>
+          </tr>
+          {% empty %}
+          <tr><td colspan="6" class="muted" style="padding:10px;">No external chat sessions stored in RAD-SDB yet.</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% if selected_session_detail %}
+    <div style="margin-top:14px;border-top:1px solid var(--z-border);padding-top:12px;">
+      <div class="pj-section-head" style="margin-bottom:8px;">
+        <div>
+          <strong style="font-size:13px;">{{ selected_session_detail.title }}</strong>
+          <span class="pj-pill is-muted" style="margin-left:6px;">user: {{ selected_session_detail.user }}</span>
+          <span class="mono muted" style="font-size:11px;margin-left:6px;">{{ selected_session_detail.session_id }}</span>
+        </div>
+        <a class="btn btn-sm" href="/projects/{{ project.id }}/?tab=logs">Close</a>
+      </div>
+      <div style="display:flex;flex-direction:column;gap:8px;max-height:360px;overflow-y:auto;padding-right:4px;">
+        {% for m in selected_session_detail.messages %}
+        <div style="border:1px solid var(--z-border);border-radius:8px;padding:9px 12px;background:{% if m.role == 'user' %}var(--z-blue-soft){% else %}var(--z-card){% endif %};">
+          <div style="display:flex;justify-content:space-between;font-size:11px;color:var(--z-text-muted);margin-bottom:4px;">
+            <strong>{% if m.role == 'user' %}User{% else %}Assistant{% endif %}</strong>
+            <span class="mono">{{ m.created_at|default:""|slice:":19" }}</span>
+          </div>
+          <div style="font-size:12.5px;white-space:pre-wrap;overflow-wrap:anywhere;">{{ m.content }}</div>
+          {% if m.sql %}
+          <pre class="ih-pre" style="margin-top:6px;font-size:11px;">{{ m.sql }}</pre>
+          {% endif %}
+        </div>
+        {% empty %}
+        <div class="muted">No messages in this session.</div>
+        {% endfor %}
+      </div>
+    </div>
+    {% endif %}
+  </section>
+
   <section class="card" style="padding:12px 16px;">
     <div class="pj-section-head" style="margin:0;">
       <div>
@@ -1002,5 +1462,5 @@
     </div>
   </div>
 </div>
-<script src="/static/dashboard/projects.js?v=20261229n"></script>
+<script src="/static/dashboard/projects.js?v=20270102d"></script>
 {% endblock %}

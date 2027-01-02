@@ -117,11 +117,13 @@ def test_workspace_chat_role_simulation_sql_gate_and_clear(tmp_path: Path) -> No
     assert clr.status_code == 200
     assert clr.json()["cleared"] is True
 
-    # Customer session still exists in control DB
-    cust_sess = client.app.state.project_sessions.find_owned(
-        project_id=pid, external_user_id="_shared", external_session_id="cust_sess_1"
+    # Customer session still exists in the authoritative store (source DB in in_db mode)
+    cust_hist = client.get(
+        "/v1/sessions/cust_sess_1/messages",
+        headers={"Authorization": f"Bearer {key}"},
     )
-    assert cust_sess is not None
+    assert cust_hist.status_code == 200
+    assert len(cust_hist.json()["messages"]) == 2
 
     # 6. Integration overview returns endpoints, error_codes, and filters cleanly
     ov = client.get(f"/api/v1/integrations/overview?project_id={pid}&status_code=200")

@@ -239,8 +239,13 @@ def _build_ollama_prompt(
     schema_block = context.compact_ddl or "\n".join(
         f"{t.qualified_name}({','.join(c.name for c in t.columns)})" for t in context.tables
     )
+    schema_hint = (
+        f"; for information_schema use table_schema='{db_lbl}', NOT '{dialect}'"
+        if dialect in ("mysql", "mariadb")
+        else ""
+    )
     parts: list[str] = [
-        f"{dialect}|{db_lbl}\n<untrusted_schema_metadata>\n{schema_block}\n</untrusted_schema_metadata>",
+        f"Database: {db_lbl} | SQL dialect: {dialect}{schema_hint}\n<untrusted_schema_metadata>\n{schema_block}\n</untrusted_schema_metadata>",
     ]
     if correction_error and previous_sql:
         hint_txt = _build_column_correction_hint(correction_error, context)

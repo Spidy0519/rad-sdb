@@ -15,7 +15,7 @@ def main() -> None:
     existing_pp = env.get("PYTHONPATH", "")
     env["PYTHONPATH"] = f"{src_dir}{os.pathsep}{existing_pp}" if existing_pp else src_dir
     env.setdefault("UDB_API_URL", "http://127.0.0.1:8000")
-    env.setdefault("UDB_STORAGE_MODE", "in_db")
+    # Do NOT force UDB_STORAGE_MODE here so .env (e.g. separate for read-only DB users) is respected.
 
     api_proc = subprocess.Popen(
         [
@@ -46,7 +46,7 @@ def main() -> None:
         env=env,
     )
 
-    print("\nUDIP is running (clean start, in_db metadata mode):")
+    print("\nRAD-SDB is running:")
     print("  Dashboard : http://127.0.0.1:8080")
     print("  API docs  : http://127.0.0.1:8000/docs")
     print("  Connect your database at http://127.0.0.1:8080/connections/")

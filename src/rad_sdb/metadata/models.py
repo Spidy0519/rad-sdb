@@ -16,12 +16,16 @@ def utc_now() -> datetime:
 
 
 class ProviderType(StrEnum):
+    # Allowed user-facing database providers (strict 7-provider allowlist)
     MYSQL = "mysql"
-    POSTGRES = "postgres"
-    SQLITE = "sqlite"
+    MARIADB = "mariadb"
+    MONGODB = "mongodb"
     MSSQL = "mssql"
     SNOWFLAKE = "snowflake"
     DATABRICKS = "databricks"
+    CUSTOM = "custom"
+    # Internal test-fixture adapter only (not exposed in PROVIDER_SPECS, API catalog, or UI)
+    SQLITE = "sqlite"
 
 
 class ObjectType(StrEnum):

@@ -9,6 +9,7 @@ import sqlglot
 from pydantic import BaseModel, Field
 from sqlglot import exp
 
+from rad_sdb.core.db_providers import ENGINE_SQLGLOT_DIALECT, PROVIDER_SPEC_MAP
 from rad_sdb.intelligence.policy import ProjectSQLPolicy
 from rad_sdb.metadata.models import CatalogSnapshot
 
@@ -263,12 +264,8 @@ _SAFE_FUNCTIONS_BY_DIALECT: dict[str, frozenset[str]] = {
 }
 
 _DIALECT_MAP = {
-    "sqlite": "sqlite",
-    "mysql": "mysql",
-    "postgres": "postgres",
-    "mssql": "tsql",
-    "snowflake": "snowflake",
-    "databricks": "databricks",
+    **ENGINE_SQLGLOT_DIALECT,
+    **{pid: spec.sqlglot_dialect for pid, spec in PROVIDER_SPEC_MAP.items()},
 }
 
 _SAFE_SYSTEM_SCHEMAS = frozenset({"information_schema", "pg_catalog"})
@@ -606,7 +603,11 @@ def validate_read_only_sql(
         tschema = (tbl.db or "").lower()
         if not tname or tname in cte_names:
             continue
-        if tname.startswith("_udb_") or tschema == "udb_meta":
+        if (tname.startswith("_udb_") or tschema == "udb_meta") and (
+            sql_policy is None or not sql_policy.is_table_allowed(tname, tschema)
+        ):
+            # Allow _udb_* ONLY when explicitly permitted by the project's SQL allowlist.
+            # Otherwise remain strictly forbidden (fail-closed for security).
             return SQLValidationResult(
                 valid=False,
                 reasons=(

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import threading
 from builtins import list as builtins_list
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -16,6 +17,7 @@ from .control_models import (
     ProjectAIConfigRow,
     ProjectAPIKeyRow,
     ProjectAuditLogRow,
+    ProjectChatMessageRow,
     ProjectRequestLogRow,
     ProjectRow,
     ProjectSessionMappingRow,
@@ -55,7 +57,11 @@ def _project_to_dict(row: ProjectRow) -> dict[str, Any]:
         "has_user_signing_secret": bool(row.user_signing_secret_vault_key),
         "max_rows": row.max_rows,
         "rate_limit_rpm": row.rate_limit_rpm,
+        "expose_response": bool(getattr(row, "expose_response", True)),
         "expose_sql": bool(row.expose_sql),
+        "expose_tables": bool(getattr(row, "expose_tables", False)),
+        "expose_structure": bool(getattr(row, "expose_structure", False)),
+        "expose_trace": bool(getattr(row, "expose_trace", False)),
         "allow_system_catalogs": bool(row.allow_system_catalogs),
         "status": row.status,
         "policy_version": row.policy_version,
@@ -108,7 +114,11 @@ class ProjectRepository:
         trust_mode: str = "shared_project",
         max_rows: int = 200,
         rate_limit_rpm: int = 60,
+        expose_response: bool = True,
         expose_sql: bool = False,
+        expose_tables: bool = False,
+        expose_structure: bool = False,
+        expose_trace: bool = False,
         allow_system_catalogs: bool = False,
         status: str = "draft",
     ) -> dict[str, Any]:
@@ -133,7 +143,11 @@ class ProjectRepository:
             trust_mode=trust_mode,
             max_rows=max(1, min(int(max_rows), 500)),
             rate_limit_rpm=max(1, min(int(rate_limit_rpm), 10000)),
+            expose_response=bool(expose_response),
             expose_sql=bool(expose_sql),
+            expose_tables=bool(expose_tables),
+            expose_structure=bool(expose_structure),
+            expose_trace=bool(expose_trace),
             allow_system_catalogs=bool(allow_system_catalogs),
             status=status,
             policy_version=1,
@@ -223,7 +237,11 @@ class ProjectRepository:
             "user_signing_secret_vault_key",
             "max_rows",
             "rate_limit_rpm",
+            "expose_response",
             "expose_sql",
+            "expose_tables",
+            "expose_structure",
+            "expose_trace",
             "allow_system_catalogs",
             "status",
             "archived_at",
@@ -665,6 +683,8 @@ class ProjectAPIKeyRepository:
         rate_limit_rpm: int | None = None,
         clear_rate_limit: bool = False,
         scopes: list[str] | None = None,
+        expires_at: datetime | None = None,
+        clear_expires_at: bool = False,
     ) -> dict[str, Any]:
         """Update non-secret editable metadata for a key owned by ``project_id``."""
         with self._db.session() as sess:
@@ -690,6 +710,10 @@ class ProjectAPIKeyRepository:
                 if not clean_scopes:
                     raise ValidationError("API key must have at least one scope.")
                 row.scopes_json = clean_scopes
+            if clear_expires_at:
+                row.expires_at = None
+            elif expires_at is not None:
+                row.expires_at = expires_at
             sess.flush()
             return _api_key_to_dict(row)
 
@@ -722,9 +746,66 @@ class ProjectAPIKeyRepository:
             return int(res.rowcount or 0)
 
 
+def _session_to_dict(row: ProjectSessionMappingRow) -> dict[str, Any]:
+    upd = row.updated_at or row.last_used_at or row.created_at
+    return {
+        "id": row.id,
+        "project_id": row.project_id,
+        "external_user_id": row.external_user_id,
+        "external_session_id": row.external_session_id,
+        "session_id": row.external_session_id,
+        "internal_session_id": row.internal_session_id,
+        "source_id": row.source_id,
+        "snapshot_id": row.snapshot_id,
+        "title": (row.title or "New conversation").strip() or "New conversation",
+        "rolling_summary": row.rolling_summary or "",
+        "message_count": int(row.message_count or 0),
+        "last_message": row.last_message_preview or "",
+        "created_at": row.created_at.isoformat() if row.created_at else None,
+        "updated_at": upd.isoformat() if upd else None,
+        "last_used_at": row.last_used_at.isoformat() if row.last_used_at else None,
+    }
+
+
+def _message_to_dict(row: ProjectChatMessageRow) -> dict[str, Any]:
+    return {
+        "id": row.id,
+        "session_id": row.external_session_id,
+        "seq": int(row.seq),
+        "role": row.role,
+        "content": row.content,
+        "sql": row.sql_text,
+        "referenced_tables": list(row.referenced_tables_json or []),
+        "summary": row.summary_text,
+        "table_meta": row.table_meta_json,
+        "structured_output": row.structured_output_json,
+        "trace": row.trace_json,
+        "snapshot_id": row.snapshot_id,
+        "created_at": row.created_at.isoformat() if row.created_at else None,
+        "updated_at": row.updated_at.isoformat() if row.updated_at else None,
+    }
+
+
+def _derive_session_title(text: str, *, fallback: str = "New conversation") -> str:
+    clean = " ".join((text or "").replace("\r", " ").replace("\n", " ").split()).strip()
+    if not clean:
+        return fallback
+    return clean[:60]
+
+
 class ProjectSessionRepository:
     def __init__(self, db: ControlDatabase) -> None:
         self._db = db
+        self._lock_guard = threading.Lock()
+        self._session_locks: dict[str, threading.Lock] = {}
+
+    def _get_lock(self, session_mapping_id: str) -> threading.Lock:
+        with self._lock_guard:
+            lk = self._session_locks.get(session_mapping_id)
+            if lk is None:
+                lk = threading.Lock()
+                self._session_locks[session_mapping_id] = lk
+            return lk
 
     def get_or_create(
         self,
@@ -734,10 +815,14 @@ class ProjectSessionRepository:
         external_session_id: str,
         source_id: str,
         snapshot_id: str | None = None,
+        title: str | None = None,
+        created_at: datetime | None = None,
+        updated_at: datetime | None = None,
     ) -> dict[str, Any]:
-        ext_user = (external_user_id or "_shared").strip() or "_shared"
-        ext_sess = (external_session_id or "default").strip() or "default"
+        ext_user = (external_user_id or "_shared").strip()[:200] or "_shared"
+        ext_sess = (external_session_id or "default").strip()[:128] or "default"
         now = _utcnow()
+        clean_title = (title or "").strip()[:200]
         with self._db.session() as sess:
             row = sess.scalar(
                 select(ProjectSessionMappingRow).where(
@@ -748,6 +833,8 @@ class ProjectSessionRepository:
             )
             if row is None:
                 internal_id = f"p_{project_id}_u_{new_id('ses')}"
+                c_at = created_at or now
+                u_at = updated_at or c_at
                 row = ProjectSessionMappingRow(
                     id=new_id("psm"),
                     project_id=project_id,
@@ -756,8 +843,13 @@ class ProjectSessionRepository:
                     internal_session_id=internal_id,
                     source_id=source_id,
                     snapshot_id=snapshot_id,
-                    created_at=now,
-                    last_used_at=now,
+                    title=clean_title or "New conversation",
+                    rolling_summary="",
+                    message_count=0,
+                    last_message_preview="",
+                    created_at=c_at,
+                    updated_at=u_at,
+                    last_used_at=u_at,
                 )
                 sess.add(row)
                 sess.flush()
@@ -765,25 +857,80 @@ class ProjectSessionRepository:
                 row.last_used_at = now
                 if snapshot_id:
                     row.snapshot_id = snapshot_id
+                if clean_title and (not row.title or row.title == "New conversation"):
+                    row.title = clean_title
                 sess.flush()
-            return {
-                "id": row.id,
-                "project_id": row.project_id,
-                "external_user_id": row.external_user_id,
-                "external_session_id": row.external_session_id,
-                "internal_session_id": row.internal_session_id,
-                "source_id": row.source_id,
-                "snapshot_id": row.snapshot_id,
-            }
+            return _session_to_dict(row)
 
-    def find_owned(
+    def create_session(
+        self,
+        *,
+        project_id: str,
+        external_user_id: str,
+        source_id: str,
+        snapshot_id: str | None = None,
+        external_session_id: str | None = None,
+        title: str | None = None,
+    ) -> dict[str, Any]:
+        ext_sess = (external_session_id or "").strip()[:128] or new_id("ses")
+        return self.get_or_create(
+            project_id=project_id,
+            external_user_id=external_user_id,
+            external_session_id=ext_sess,
+            source_id=source_id,
+            snapshot_id=snapshot_id,
+            title=title or "New conversation",
+        )
+
+    def list_sessions(
+        self,
+        *,
+        project_id: str,
+        external_user_id: str,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> tuple[list[dict[str, Any]], int]:
+        ext_user = (external_user_id or "_shared").strip()[:200] or "_shared"
+        capped = max(1, min(int(limit), 200))
+        off = max(0, int(offset))
+        with self._db.session() as sess:
+            base_filter = (
+                ProjectSessionMappingRow.project_id == project_id,
+                ProjectSessionMappingRow.external_user_id == ext_user,
+            )
+            total = int(
+                sess.scalar(
+                    select(func.count()).select_from(ProjectSessionMappingRow).where(*base_filter)
+                )
+                or 0
+            )
+            rows = list(
+                sess.scalars(
+                    select(ProjectSessionMappingRow)
+                    .where(*base_filter)
+                    .order_by(
+                        desc(ProjectSessionMappingRow.updated_at),
+                        desc(ProjectSessionMappingRow.last_used_at),
+                        desc(ProjectSessionMappingRow.id),
+                    )
+                    .offset(off)
+                    .limit(capped)
+                )
+            )
+            return [_session_to_dict(r) for r in rows], total
+
+    def rename_owned(
         self,
         *,
         project_id: str,
         external_user_id: str,
         external_session_id: str,
+        title: str,
     ) -> dict[str, Any] | None:
-        ext_user = (external_user_id or "_shared").strip() or "_shared"
+        ext_user = (external_user_id or "_shared").strip()[:200] or "_shared"
+        clean_title = (title or "").strip()[:200]
+        if not clean_title:
+            raise ValidationError("Session title must not be empty.")
         with self._db.session() as sess:
             row = sess.scalar(
                 select(ProjectSessionMappingRow).where(
@@ -794,15 +941,377 @@ class ProjectSessionRepository:
             )
             if row is None:
                 return None
-            return {
-                "id": row.id,
-                "project_id": row.project_id,
-                "external_user_id": row.external_user_id,
-                "external_session_id": row.external_session_id,
-                "internal_session_id": row.internal_session_id,
-                "source_id": row.source_id,
-                "snapshot_id": row.snapshot_id,
-            }
+            row.title = clean_title
+            row.updated_at = _utcnow()
+            sess.flush()
+            return _session_to_dict(row)
+
+    def find_owned(
+        self,
+        *,
+        project_id: str,
+        external_user_id: str,
+        external_session_id: str,
+    ) -> dict[str, Any] | None:
+        ext_user = (external_user_id or "_shared").strip()[:200] or "_shared"
+        with self._db.session() as sess:
+            row = sess.scalar(
+                select(ProjectSessionMappingRow).where(
+                    ProjectSessionMappingRow.project_id == project_id,
+                    ProjectSessionMappingRow.external_user_id == ext_user,
+                    ProjectSessionMappingRow.external_session_id == external_session_id,
+                )
+            )
+            return _session_to_dict(row) if row is not None else None
+
+    def get_messages(
+        self,
+        *,
+        project_id: str,
+        external_user_id: str,
+        external_session_id: str,
+        limit: int = 200,
+        offset: int = 0,
+    ) -> tuple[dict[str, Any] | None, list[dict[str, Any]], int]:
+        """Return ``(session_dict, ordered_messages, total_count)`` strictly scoped."""
+        ext_user = (external_user_id or "_shared").strip()[:200] or "_shared"
+        capped = max(1, min(int(limit), 500))
+        off = max(0, int(offset))
+        with self._db.session() as sess:
+            srow = sess.scalar(
+                select(ProjectSessionMappingRow).where(
+                    ProjectSessionMappingRow.project_id == project_id,
+                    ProjectSessionMappingRow.external_user_id == ext_user,
+                    ProjectSessionMappingRow.external_session_id == external_session_id,
+                )
+            )
+            if srow is None:
+                return None, [], 0
+            total = int(
+                sess.scalar(
+                    select(func.count())
+                    .select_from(ProjectChatMessageRow)
+                    .where(ProjectChatMessageRow.session_mapping_id == srow.id)
+                )
+                or 0
+            )
+            rows = list(
+                sess.scalars(
+                    select(ProjectChatMessageRow)
+                    .where(ProjectChatMessageRow.session_mapping_id == srow.id)
+                    .order_by(ProjectChatMessageRow.seq)
+                    .offset(off)
+                    .limit(capped)
+                )
+            )
+            return _session_to_dict(srow), [_message_to_dict(r) for r in rows], total
+
+    def get_recent_messages(
+        self,
+        *,
+        session_mapping_id: str,
+        limit: int = 24,
+    ) -> list[dict[str, Any]]:
+        capped = max(1, min(int(limit), 100))
+        with self._db.session() as sess:
+            rows = list(
+                sess.scalars(
+                    select(ProjectChatMessageRow)
+                    .where(ProjectChatMessageRow.session_mapping_id == session_mapping_id)
+                    .order_by(desc(ProjectChatMessageRow.seq))
+                    .limit(capped)
+                )
+            )
+            rows.reverse()
+            return [_message_to_dict(r) for r in rows]
+
+    def find_by_idempotency_key(
+        self,
+        *,
+        session_mapping_id: str,
+        idempotency_key: str,
+    ) -> tuple[dict[str, Any], dict[str, Any]] | None:
+        """Return existing ``(user_msg, assistant_msg)`` pair if already persisted for retry key."""
+        clean_key = (idempotency_key or "").strip()[:120]
+        if not clean_key:
+            return None
+        with self._db.session() as sess:
+            u_row = sess.scalar(
+                select(ProjectChatMessageRow).where(
+                    ProjectChatMessageRow.session_mapping_id == session_mapping_id,
+                    ProjectChatMessageRow.idempotency_key == f"u:{clean_key}",
+                )
+            )
+            a_row = sess.scalar(
+                select(ProjectChatMessageRow).where(
+                    ProjectChatMessageRow.session_mapping_id == session_mapping_id,
+                    ProjectChatMessageRow.idempotency_key == f"a:{clean_key}",
+                )
+            )
+            if u_row is not None and a_row is not None:
+                return _message_to_dict(u_row), _message_to_dict(a_row)
+            return None
+
+    def append_exchange(
+        self,
+        *,
+        session_mapping_id: str,
+        user_content: str,
+        assistant_content: str,
+        idempotency_key: str | None = None,
+        sql_text: str | None = None,
+        referenced_tables: list[str] | None = None,
+        summary_text: str | None = None,
+        table_meta: dict[str, Any] | None = None,
+        structured_output: dict[str, Any] | None = None,
+        trace: dict[str, Any] | None = None,
+        snapshot_id: str | None = None,
+        prior_legacy_messages: list[dict[str, str]] | None = None,
+        rolling_window: int = 12,
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        """Atomically persist ``(user, assistant)`` exchange with monotonic ``seq``."""
+        clean_idemp = (idempotency_key or "").strip()[:120] or None
+        u_idemp = f"u:{clean_idemp}" if clean_idemp else None
+        a_idemp = f"a:{clean_idemp}" if clean_idemp else None
+
+        lk = self._get_lock(session_mapping_id)
+        with lk, self._db.session() as sess:
+            srow = sess.scalar(
+                select(ProjectSessionMappingRow).where(
+                    ProjectSessionMappingRow.id == session_mapping_id
+                )
+            )
+            if srow is None:
+                raise NotFoundError("Session not found.")
+
+            # Idempotency retry check inside lock
+            if u_idemp and a_idemp:
+                existing_u = sess.scalar(
+                    select(ProjectChatMessageRow).where(
+                        ProjectChatMessageRow.session_mapping_id == session_mapping_id,
+                        ProjectChatMessageRow.idempotency_key == u_idemp,
+                    )
+                )
+                existing_a = sess.scalar(
+                    select(ProjectChatMessageRow).where(
+                        ProjectChatMessageRow.session_mapping_id == session_mapping_id,
+                        ProjectChatMessageRow.idempotency_key == a_idemp,
+                    )
+                )
+                if existing_u is not None and existing_a is not None:
+                    return _message_to_dict(existing_u), _message_to_dict(existing_a)
+
+            cur_seq = int(
+                sess.scalar(
+                    select(func.max(ProjectChatMessageRow.seq)).where(
+                        ProjectChatMessageRow.session_mapping_id == session_mapping_id
+                    )
+                )
+                or 0
+            )
+            now = _utcnow()
+
+            # Legacy compatibility: only seed caller-supplied history when session is brand-new/empty
+            if cur_seq == 0 and prior_legacy_messages:
+                for pm in prior_legacy_messages[-20:]:
+                    role = str(pm.get("role") or "").lower()
+                    body = str(pm.get("content") or "").strip()
+                    if role not in ("user", "assistant") or not body:
+                        continue
+                    cur_seq += 1
+                    sess.add(
+                        ProjectChatMessageRow(
+                            id=new_id("msg"),
+                            session_mapping_id=srow.id,
+                            project_id=srow.project_id,
+                            external_user_id=srow.external_user_id,
+                            external_session_id=srow.external_session_id,
+                            seq=cur_seq,
+                            role=role,
+                            content=body,
+                            created_at=now,
+                            updated_at=now,
+                        )
+                    )
+
+            cur_seq += 1
+            u_row = ProjectChatMessageRow(
+                id=new_id("msg"),
+                session_mapping_id=srow.id,
+                project_id=srow.project_id,
+                external_user_id=srow.external_user_id,
+                external_session_id=srow.external_session_id,
+                seq=cur_seq,
+                role="user",
+                content=user_content,
+                idempotency_key=u_idemp,
+                snapshot_id=snapshot_id,
+                created_at=now,
+                updated_at=now,
+            )
+            sess.add(u_row)
+
+            cur_seq += 1
+            a_row = ProjectChatMessageRow(
+                id=new_id("msg"),
+                session_mapping_id=srow.id,
+                project_id=srow.project_id,
+                external_user_id=srow.external_user_id,
+                external_session_id=srow.external_session_id,
+                seq=cur_seq,
+                role="assistant",
+                content=assistant_content,
+                idempotency_key=a_idemp,
+                sql_text=sql_text or None,
+                referenced_tables_json=list(referenced_tables or []),
+                summary_text=summary_text or None,
+                table_meta_json=table_meta,
+                structured_output_json=structured_output,
+                trace_json=trace,
+                snapshot_id=snapshot_id,
+                created_at=now,
+                updated_at=now,
+            )
+            sess.add(a_row)
+            sess.flush()
+
+            # Update denormalized session metadata & deterministic rolling summary for long threads
+            srow.message_count = cur_seq
+            srow.last_message_preview = assistant_content.replace("\n", " ").strip()[:500]
+            if not srow.title or srow.title == "New conversation":
+                srow.title = _derive_session_title(user_content)
+            if snapshot_id:
+                srow.snapshot_id = snapshot_id
+            srow.updated_at = now
+            srow.last_used_at = now
+
+            if cur_seq > rolling_window:
+                older = list(
+                    sess.scalars(
+                        select(ProjectChatMessageRow)
+                        .where(
+                            ProjectChatMessageRow.session_mapping_id == srow.id,
+                            ProjectChatMessageRow.seq <= cur_seq - rolling_window,
+                        )
+                        .order_by(ProjectChatMessageRow.seq)
+                    )
+                )
+                bullets: list[str] = []
+                for om in older[-16:]:
+                    prefix = "U" if om.role == "user" else "A"
+                    snippet = " ".join(om.content.split())[:100]
+                    bullets.append(f"{prefix}: {snippet}")
+                srow.rolling_summary = " | ".join(bullets)[:1500]
+            sess.flush()
+            return _message_to_dict(u_row), _message_to_dict(a_row)
+
+    def import_messages_idempotent(
+        self,
+        *,
+        session_mapping_id: str,
+        messages: list[dict[str, Any]],
+    ) -> tuple[int, int]:
+        """Safely import historical messages without duplicates (returns ``(imported, skipped)``)."""
+        imported = 0
+        skipped = 0
+        lk = self._get_lock(session_mapping_id)
+        with lk, self._db.session() as sess:
+            srow = sess.scalar(
+                select(ProjectSessionMappingRow).where(
+                    ProjectSessionMappingRow.id == session_mapping_id
+                )
+            )
+            if srow is None:
+                raise NotFoundError("Session not found.")
+            cur_seq = int(
+                sess.scalar(
+                    select(func.max(ProjectChatMessageRow.seq)).where(
+                        ProjectChatMessageRow.session_mapping_id == session_mapping_id
+                    )
+                )
+                or 0
+            )
+            last_content = srow.last_message_preview or ""
+            last_dt = srow.updated_at or srow.created_at or _utcnow()
+            first_user_title = ""
+            for idx, m in enumerate(messages):
+                role = str(m.get("role") or "").lower()
+                content = str(m.get("content") or "").strip()
+                if role not in ("user", "assistant") or not content:
+                    skipped += 1
+                    continue
+                ext_id = str(m.get("external_id") or m.get("id") or f"{idx}").strip()[:100]
+                idemp = f"mig:{ext_id}"
+                exists = sess.scalar(
+                    select(ProjectChatMessageRow.id).where(
+                        ProjectChatMessageRow.session_mapping_id == session_mapping_id,
+                        ProjectChatMessageRow.idempotency_key == idemp,
+                    )
+                )
+                if exists is not None:
+                    skipped += 1
+                    continue
+                raw_ts = m.get("created_at")
+                msg_dt = _utcnow()
+                if isinstance(raw_ts, str) and raw_ts.strip():
+                    try:
+                        parsed = datetime.fromisoformat(raw_ts.strip().replace("Z", "+00:00"))
+                        msg_dt = _as_utc(parsed) or _utcnow()
+                    except ValueError:
+                        msg_dt = _utcnow()
+                cur_seq += 1
+                sess.add(
+                    ProjectChatMessageRow(
+                        id=new_id("msg"),
+                        session_mapping_id=srow.id,
+                        project_id=srow.project_id,
+                        external_user_id=srow.external_user_id,
+                        external_session_id=srow.external_session_id,
+                        seq=cur_seq,
+                        role=role,
+                        content=content,
+                        idempotency_key=idemp,
+                        created_at=msg_dt,
+                        updated_at=msg_dt,
+                    )
+                )
+                if role == "user" and not first_user_title:
+                    first_user_title = _derive_session_title(content)
+                last_content = content.replace("\n", " ").strip()[:500]
+                last_dt = msg_dt
+                imported += 1
+            if imported > 0:
+                srow.message_count = cur_seq
+                srow.last_message_preview = last_content
+                srow.updated_at = last_dt
+                srow.last_used_at = last_dt
+                if (not srow.title or srow.title == "New conversation") and first_user_title:
+                    srow.title = first_user_title
+                sess.flush()
+        return imported, skipped
+
+    def list_all_for_project(
+        self,
+        project_id: str,
+        *,
+        limit: int = 50,
+    ) -> list[dict[str, Any]]:
+        """List recent sessions across all users for admin inspection inside RAD-SDB."""
+        capped = max(1, min(int(limit), 200))
+        with self._db.session() as sess:
+            rows = list(
+                sess.scalars(
+                    select(ProjectSessionMappingRow)
+                    .where(ProjectSessionMappingRow.project_id == project_id)
+                    .order_by(
+                        desc(ProjectSessionMappingRow.updated_at),
+                        desc(ProjectSessionMappingRow.last_used_at),
+                        desc(ProjectSessionMappingRow.id),
+                    )
+                    .limit(capped)
+                )
+            )
+            return [_session_to_dict(r) for r in rows]
 
     def list_internal_ids_for_project(self, project_id: str) -> list[tuple[str, str]]:
         """Return ``(source_id, internal_session_id)`` tuples for cleanup on delete."""
@@ -823,8 +1332,8 @@ class ProjectSessionRepository:
         external_user_id: str,
         external_session_id: str,
     ) -> tuple[str, str] | None:
-        """Delete one scoped session mapping and return ``(source_id, internal_session_id)``."""
-        ext_user = (external_user_id or "_shared").strip() or "_shared"
+        """Delete one scoped session mapping + cascading messages and return ``(source_id, internal_session_id)``."""
+        ext_user = (external_user_id or "_shared").strip()[:200] or "_shared"
         with self._db.session() as sess:
             row = sess.scalar(
                 select(ProjectSessionMappingRow).where(
@@ -836,6 +1345,11 @@ class ProjectSessionRepository:
             if row is None:
                 return None
             out = (row.source_id, row.internal_session_id)
+            sess.execute(
+                delete(ProjectChatMessageRow).where(
+                    ProjectChatMessageRow.session_mapping_id == row.id
+                )
+            )
             sess.delete(row)
             return out
 

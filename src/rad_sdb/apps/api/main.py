@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 import time
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -17,6 +17,15 @@ from rad_sdb.apps.worker.runner import ScanWorker
 from rad_sdb.connectors.base import SourceConnectionSpec
 from rad_sdb.connectors.registry import ConnectorRegistry
 from rad_sdb.core.config import Settings, get_settings
+from rad_sdb.core.db_providers import (
+    mask_connection_url,
+    parse_custom_db_url,
+    parse_mongo_uri,
+    provider_catalog_payload,
+    resolve_engine_family,
+    resolve_sqlglot_dialect,
+    validate_database_host,
+)
 from rad_sdb.core.errors import ConflictError, NotFoundError, UDBError, ValidationError
 from rad_sdb.core.ids import new_id
 from rad_sdb.core.logging import get_logger
@@ -77,6 +86,7 @@ from .schemas import (
     PaginatedResponse,
     RunMatchRequest,
     SubmitReviewRequest,
+    TestSourceConfigRequest,
     TriggerScanRequest,
 )
 
@@ -107,8 +117,11 @@ class AppContainer:
             self.db.dispose()
 
 
-def build_container(settings: Settings) -> AppContainer:
-    resolver = DefaultSecretResolver(allowed_file_dir=settings.secret_files_dir)
+def build_container(settings: Settings, *, secret_vault: SecretVault | None = None) -> AppContainer:
+    resolver = DefaultSecretResolver(
+        allowed_file_dir=settings.secret_files_dir,
+        vault=secret_vault,
+    )
     registry = ConnectorRegistry(secret_resolver=resolver)
 
     if settings.storage_mode == "in_db":
@@ -120,8 +133,19 @@ def build_container(settings: Settings) -> AppContainer:
             settings=settings,
         )
 
-    db = MetadataDatabase(settings.metadata_db_url)
-    db.create_schema()
+    if settings.storage_mode != "separate":
+        raise ValueError(
+            f"Invalid UDB_STORAGE_MODE '{settings.storage_mode}'. Use 'separate' (default, recommended)."
+        )
+
+    try:
+        db = MetadataDatabase(settings.metadata_db_url)
+        db.create_schema()
+    except Exception as exc:
+        raise RuntimeError(
+            f"Failed to initialize RAD-SDB local metadata storage ({mask_connection_url(settings.metadata_db_url)}). "
+            "Refusing to fall back to in-database metadata tables inside source databases."
+        ) from exc
     ws_repo = SQLWorkspaceRepository(db)
     ws_repo.create(Workspace(id=settings.default_workspace_id, name=settings.default_workspace_name))
     src_repo = SQLDataSourceRepository(db)
@@ -295,6 +319,15 @@ def _run_scan_with_in_db_hooks(
     assert store.snapshots is not None
     assert store.diffs is not None
     assert store.ref_models is not None
+    # Ensure separate-mode scans can discover pre-existing _udb_* tables inside MySQL/MariaDB sources
+    if (
+        c.storage_mode == "separate"
+        and src.provider.value in ("mysql", "mariadb")
+        and not (src.extra_options or {}).get("include_udb_tables")
+    ):
+        new_opts = dict(src.extra_options or {})
+        new_opts["include_udb_tables"] = True
+        src = store.sources.update(src.model_copy(update={"extra_options": new_opts}))
     run, snap = execute_scan_and_activate(
         workspace_id=ws_id,
         source_id=src.id,
@@ -395,7 +428,9 @@ def create_app(
 ) -> FastAPI:
     """Create and configure the FastAPI application."""
     cfg = settings or get_settings()
-    container_obj = container or build_container(cfg)
+    vault_dir = Path(cfg.secret_files_dir).resolve().parent
+    secret_vault = SecretVault(vault_dir, prefer_keyring=cfg.prefer_os_keyring)
+    container_obj = container or build_container(cfg, secret_vault=secret_vault)
     mcp_holder: dict[str, Any] = {"server": None, "mounted": False}
 
     @asynccontextmanager
@@ -421,8 +456,6 @@ def create_app(
     )
     control_db = ControlDatabase(cfg.control_db_url)
     control_db.create_schema()
-    vault_dir = Path(cfg.secret_files_dir).resolve().parent
-    secret_vault = SecretVault(vault_dir, prefer_keyring=cfg.prefer_os_keyring)
 
     app.state.settings = cfg
     app.state.token_map = parse_token_map(cfg.api_tokens)
@@ -618,11 +651,174 @@ def create_app(
 
     @app.get("/api/v1/providers")
     def list_providers(request: Request) -> dict[str, list[str]]:
-        providers = list(_c(request).registry.supported_providers())
-        if "sqlite" in providers:
-            providers.remove("sqlite")
-            providers.insert(0, "sqlite")
-        return {"providers": providers}
+        return {"providers": list(_c(request).registry.supported_providers())}
+
+    @app.get("/api/v1/providers/catalog")
+    def list_providers_catalog() -> dict[str, Any]:
+        """Full provider catalog for the 6 allowed providers with live driver status."""
+        return {"providers": provider_catalog_payload()}
+
+    def _resolve_source_inputs(
+        *,
+        provider: str,
+        database_name: str,
+        host: str | None,
+        port: int | None,
+        username: str | None,
+        password: str | None,
+        connection_url: str | None,
+        secret_ref_uri: str,
+        extra_options: dict[str, Any],
+    ) -> dict[str, Any]:
+        opts = dict(extra_options or {})
+        eff_db = (database_name or "").strip()
+        eff_host = (host or "").strip() or None
+        eff_port = port
+        eff_user = (username or "").strip() or None
+        eff_pw = password if (password is not None and password != "") else None
+        masked_url = ""
+        if connection_url and connection_url.strip():
+            pl = provider.lower()
+            if pl == "mongodb":
+                parsed = parse_mongo_uri(connection_url)
+                masked_url = str(parsed["masked_url"])
+                eff_db = str(parsed["database_name"] or eff_db)
+                eff_host = parsed["host"]
+                eff_port = parsed["port"]
+                eff_user = parsed["username"] or eff_user
+                if parsed["password"] is not None:
+                    eff_pw = str(parsed["password"])
+                if parsed.get("auth_source") and not opts.get("auth_source"):
+                    opts["auth_source"] = str(parsed["auth_source"])
+                opts["mongo_uri"] = masked_url
+                opts["masked_url"] = masked_url
+            elif pl == "custom":
+                parsed = parse_custom_db_url(connection_url)
+                masked_url = str(parsed["masked_url"])
+                eff_db = str(parsed["database_name"] or eff_db)
+                eff_host = parsed["host"]
+                eff_port = parsed["port"]
+                eff_user = parsed["username"] or eff_user
+                if parsed["password"] is not None:
+                    eff_pw = str(parsed["password"])
+                opts["dialect"] = parsed["dialect"]
+                opts["base_engine"] = parsed["engine_family"]
+                opts["masked_url"] = masked_url
+                if parsed.get("query"):
+                    opts["query_params"] = dict(parsed["query"])
+                    if "sslmode" in parsed["query"] and "ssl_mode" not in opts:
+                        opts["ssl_mode"] = str(parsed["query"]["sslmode"])
+            else:
+                raise ValidationError(
+                    "Connection URL input is supported only for MongoDB and Custom DB. Use the provider's structured fields."
+                )
+        elif eff_host:
+            eff_host = validate_database_host(eff_host)
+        if not eff_db:
+            raise ValidationError("database_name is required.")
+        return {
+            "provider": provider,
+            "database_name": eff_db,
+            "host": eff_host,
+            "port": eff_port,
+            "username": eff_user,
+            "password": eff_pw,
+            "secret_ref_uri": secret_ref_uri or "none://",
+            "extra_options": opts,
+            "masked_url": masked_url,
+        }
+
+    @app.post("/api/v1/sources/test-config")
+    def test_source_config(
+        payload: TestSourceConfigRequest,
+        request: Request,
+        _ws_id: str = Depends(_resolve_workspace),
+    ) -> dict[str, Any]:
+        """Validate & test an unsaved connection config (URL or manual) and list discovered schemas.
+
+        Never persists plaintext passwords and always masks credentials in errors/responses.
+        """
+        s: Settings = request.app.state.settings
+        try:
+            resolved = _resolve_source_inputs(
+                provider=payload.provider.value,
+                database_name=payload.database_name,
+                host=payload.host,
+                port=payload.port,
+                username=payload.username,
+                password=payload.password,
+                connection_url=payload.connection_url,
+                secret_ref_uri=payload.secret_ref_uri,
+                extra_options=payload.extra_options,
+            )
+        except ValueError as exc:
+            return {
+                "ok": False,
+                "provider": payload.provider.value,
+                "message": mask_connection_url(str(exc)),
+                "schemas": [],
+                "read_only_verified": False,
+            }
+
+        mem_pw = resolved["password"]
+        base_resolver = DefaultSecretResolver(
+            allowed_file_dir=s.secret_files_dir,
+            vault=request.app.state.secret_vault,
+        )
+
+        class _TempResolver:
+            def resolve(self, ref: SecretRef) -> str | None:
+                if mem_pw is not None:
+                    return mem_pw
+                return base_resolver.resolve(ref)
+
+        spec = SourceConnectionSpec(
+            provider=payload.provider.value,
+            database_name=resolved["database_name"],
+            host=resolved["host"],
+            port=resolved["port"],
+            username=resolved["username"],
+            secret_ref=SecretRef(uri=resolved["secret_ref_uri"]) if mem_pw is None else SecretRef(uri="none://"),
+            extra_options=resolved["extra_options"],
+        )
+        tmp_registry = ConnectorRegistry(secret_resolver=_TempResolver())
+        conn = tmp_registry.create(spec)
+        try:
+            res = conn.test_connection()
+            schemas: list[str] = []
+            if res.ok:
+                try:
+                    schemas = conn.list_schemas()
+                except Exception:
+                    schemas = []
+            return {
+                "ok": res.ok,
+                "provider": res.provider,
+                "engine_family": resolve_engine_family(payload.provider.value, resolved["extra_options"]),
+                "server_version": res.server_version,
+                "read_only_verified": res.read_only_verified,
+                "schemas": schemas,
+                "masked_url": resolved["masked_url"],
+                "message": mask_connection_url(res.message),
+            }
+        except UDBError as exc:
+            return {
+                "ok": False,
+                "provider": payload.provider.value,
+                "message": mask_connection_url(exc.message),
+                "schemas": [],
+                "read_only_verified": False,
+            }
+        except Exception as exc:
+            return {
+                "ok": False,
+                "provider": payload.provider.value,
+                "message": mask_connection_url(str(exc)),
+                "schemas": [],
+                "read_only_verified": False,
+            }
+        finally:
+            conn.close()
 
     # ── Data Sources ─────────────────────────────────────────────────────
     @app.post("/api/v1/sources", status_code=201)
@@ -633,19 +829,41 @@ def create_app(
     ) -> dict[str, Any]:
         c = _c(request)
         s: Settings = request.app.state.settings
+        try:
+            resolved = _resolve_source_inputs(
+                provider=payload.provider.value,
+                database_name=payload.database_name,
+                host=payload.host,
+                port=payload.port,
+                username=payload.username,
+                password=payload.password,
+                connection_url=payload.connection_url,
+                secret_ref_uri=payload.secret_ref_uri,
+                extra_options=payload.extra_options,
+            )
+        except ValueError as exc:
+            raise ValidationError(mask_connection_url(str(exc))) from exc
+
+        src_id = new_id("src")
+        eff_secret_uri = resolved["secret_ref_uri"]
+        if resolved["password"] is not None:
+            vkey = f"db_src:{src_id}"
+            request.app.state.secret_vault.set_secret(vkey, resolved["password"])
+            eff_secret_uri = f"vault://{vkey}"
+
         source = DataSource(
-            id=new_id("src"),
+            id=src_id,
             workspace_id=ws_id,
             name=payload.name,
             provider=payload.provider,
-            host=payload.host,
-            port=payload.port,
-            database_name=payload.database_name,
-            username=payload.username,
-            secret_ref=SecretRef(uri=payload.secret_ref_uri),
+            host=resolved["host"],
+            port=resolved["port"],
+            database_name=resolved["database_name"],
+            username=resolved["username"],
+            secret_ref=SecretRef(uri=eff_secret_uri),
             include_schemas=tuple(payload.include_schemas),
             exclude_schemas=tuple(payload.exclude_schemas),
-            extra_options=dict(payload.extra_options or {}),
+            extra_options=resolved["extra_options"],
             schedule_interval_minutes=payload.schedule_interval_minutes,
         )
         if c.storage_mode == "in_db":
@@ -753,6 +971,8 @@ def create_app(
             deleted = c.sources.delete(ws_id, source_id)
         if not deleted:
             raise NotFoundError("Data source not found.", details={"source_id": source_id})
+        with suppress(Exception):
+            request.app.state.secret_vault.delete_secret(f"db_src:{source_id}")
         _ai_memory(request).clear_source(ws_id, source_id)
         request.app.state.context_cache.invalidate_source(source_id)
         request.app.state.drift_checked_at.pop(source_id, None)
@@ -912,6 +1132,156 @@ def create_app(
             "snapshot": snap.model_dump(mode="json", exclude={"objects"}) if snap else None,
             "stale_mappings_flagged": stale_count,
             "meta_location": _meta_location(src, s),
+        }
+
+    @app.post("/api/v1/sources/{source_id}/sync")
+    def sync_source_metadata(
+        source_id: str,
+        request: Request,
+        force: bool = Query(default=False),
+        ws_id: str = Depends(_resolve_workspace),
+    ) -> dict[str, Any]:
+        """Auto-detect live schema changes, scan read-only, diff/merge mappings, and sync locally.
+
+        Never creates, modifies, or deletes anything inside the connected source database.
+        """
+        c = _c(request)
+        s: Settings = request.app.state.settings
+        src, store = _require_store_for_source(c, ws_id, source_id)
+        assert store.sources is not None and store.snapshots is not None
+
+        prev_snap = (
+            store.snapshots.get(ws_id, src.active_snapshot_id, include_objects=True)
+            if src.active_snapshot_id
+            else None
+        )
+
+        # Lightweight read-only live schema fingerprint check (catalog metadata only)
+        live_fp_hash: str | None = None
+        live_obj_count = 0
+        live_col_count = 0
+        conn = c.registry.create(_spec_for_source(src))
+        try:
+            live_fp = conn.compute_live_fingerprint()
+            live_fp_hash = live_fp.fingerprint_hash
+            live_obj_count = live_fp.object_count
+            live_col_count = live_fp.column_count
+        except Exception as exc:
+            logger.warning("sync_fingerprint_failed", source_id=source_id, error=str(exc))
+            if prev_snap is not None and not force:
+                return {
+                    "ok": False,
+                    "status": "failed",
+                    "changed": False,
+                    "source_id": source_id,
+                    "snapshot_id": prev_snap.id,
+                    "message": f"Metadata sync check failed: {mask_connection_url(str(exc))}",
+                }
+        finally:
+            conn.close()
+
+        stored_hash = (src.extra_options or {}).get("last_live_fingerprint")
+        if isinstance(store, SourceCatalogStore):
+            stored_fp = store.get_fingerprint(ws_id)
+            if stored_fp is not None:
+                stored_hash = stored_fp.fingerprint_hash
+
+        if (
+            not force
+            and prev_snap is not None
+            and live_fp_hash is not None
+            and stored_hash == live_fp_hash
+        ):
+            return {
+                "ok": True,
+                "status": "up_to_date",
+                "changed": False,
+                "source_id": source_id,
+                "snapshot_id": prev_snap.id,
+                "previous_snapshot_id": prev_snap.id,
+                "version_number": prev_snap.version_number,
+                "added_tables": 0,
+                "removed_tables": 0,
+                "changed_tables": 0,
+                "total_tables": prev_snap.object_count,
+                "total_columns": prev_snap.column_count,
+                "stale_mappings_flagged": 0,
+                "meta_location": _meta_location(src, s),
+                "message": (
+                    f"Metadata is up to date (v{prev_snap.version_number}: "
+                    f"{prev_snap.object_count} tables / {prev_snap.column_count} cols — no changes detected)."
+                ),
+            }
+
+        run, new_snap, stale_count = _run_scan_with_in_db_hooks(
+            c,
+            src,
+            store,
+            ws_id=ws_id,
+            trigger="sync",
+            batch_size=s.scan_batch_size,
+            allow_empty_snapshot=False,
+        )
+        if new_snap is None:
+            return {
+                "ok": False,
+                "status": "failed",
+                "changed": False,
+                "source_id": source_id,
+                "snapshot_id": prev_snap.id if prev_snap else None,
+                "message": f"Metadata sync failed: {mask_connection_url(run.error_message or 'Scan did not produce a snapshot.')}",
+            }
+
+        # Merge / diff summary against previous active snapshot
+        added = removed = changed = 0
+        if prev_snap is not None:
+            full_new = store.snapshots.get(ws_id, new_snap.id, include_objects=True) or new_snap
+            snap_diff = diff_snapshots(prev_snap, full_new)
+            for oc in snap_diff.object_changes:
+                if oc.change_type.value == "added":
+                    added += 1
+                elif oc.change_type.value == "removed":
+                    removed += 1
+                else:
+                    changed += 1
+        else:
+            added = new_snap.object_count
+
+        # Persist fingerprint strictly in RAD-SDB's local source record (never in source DB)
+        if live_fp_hash:
+            fresh_src = store.sources.get(ws_id, source_id) or src
+            new_opts = dict(fresh_src.extra_options or {})
+            new_opts["last_live_fingerprint"] = live_fp_hash
+            new_opts["last_synced_at"] = new_snap.created_at.isoformat()
+            store.sources.update(fresh_src.model_copy(update={"extra_options": new_opts}))
+
+        request.app.state.context_cache.invalidate_source(source_id)
+        request.app.state.drift_checked_at.pop(source_id, None)
+
+        summary = (
+            f"Synced new metadata v{new_snap.version_number}: "
+            f"+{added} added, ~{changed} changed, -{removed} removed "
+            f"({new_snap.object_count} tables / {new_snap.column_count} cols)."
+        )
+        if stale_count:
+            summary += f" Revalidated mappings ({stale_count} flagged stale for review)."
+
+        return {
+            "ok": True,
+            "status": "synced",
+            "changed": True,
+            "source_id": source_id,
+            "snapshot_id": new_snap.id,
+            "previous_snapshot_id": prev_snap.id if prev_snap else None,
+            "version_number": new_snap.version_number,
+            "added_tables": added,
+            "removed_tables": removed,
+            "changed_tables": changed,
+            "total_tables": new_snap.object_count or live_obj_count,
+            "total_columns": new_snap.column_count or live_col_count,
+            "stale_mappings_flagged": stale_count,
+            "meta_location": _meta_location(src, s),
+            "message": summary,
         }
 
     @app.get("/api/v1/sources/{source_id}/scans")
@@ -1377,6 +1747,36 @@ def create_app(
         except ValueError as exc:
             raise ValidationError(str(exc)) from exc
 
+    @app.post("/api/v1/sources/{source_id}/storage-check")
+    def check_source_storage_permissions(
+        source_id: str,
+        request: Request,
+        ws_id: str = Depends(_resolve_workspace),
+    ) -> dict[str, Any]:
+        """Verify whether the source's internal storage account can initialize ``_udb_*`` tables."""
+        from rad_sdb.storage.in_db_manager import check_storage_permissions
+
+        c: AppContainer = request.app.state.container
+        cfg: Settings = request.app.state.settings
+        if c.storage_mode == "in_db":
+            assert c.conn_registry is not None and c.in_db_manager is not None
+            src = c.conn_registry.get(ws_id, source_id)
+            if src is None:
+                raise NotFoundError("Source not found.", details={"source_id": source_id})
+            return check_storage_permissions(src, c.in_db_manager._resolver, pg_schema=cfg.metadata_schema_pg)
+        return {
+            "ready": True,
+            "location": cfg.metadata_db_url,
+            "family": "separate",
+            "storage_mode": "separate",
+            "can_read": True,
+            "can_create": True,
+            "can_write": True,
+            "missing_permissions": [],
+            "grant_sql": None,
+            "detail": "Running in UDB_STORAGE_MODE=separate (local metadata DB; source DB untouched).",
+        }
+
     @app.get("/api/v1/sources/{source_id}/memory")
     def get_source_memory(
         source_id: str,
@@ -1585,20 +1985,29 @@ def create_app(
         mgr = project_ctx.ai_manager if project_ctx is not None else _ai_manager(request)
         ollama_opt = mgr.is_ollama_optimized()
         ol_profile = mgr.resolve_ollama_profile() if ollama_opt else None
-        # Ollama processes every question independently — no prior questions, cached context, or stored templates
+        # Keep standalone internal Ollama questions independent, while allowing compact
+        # server-managed follow-up memory for centralized project sessions.
+        use_memory = (not ollama_opt) or (project_ctx is not None)
         history_text = (
-            ""
-            if ollama_opt
-            else mem.format_for_prompt(
+            mem.format_for_prompt(
                 ws_id,
                 src.id,
                 session_id,
                 active_snapshot_id=snap.id,
-                max_turns=5,
+                max_turns=4 if ollama_opt else 5,
                 include_summary=True,
             )
+            if use_memory
+            else ""
         )
-        followup_tables = [] if ollama_opt else mem.recent_tables(ws_id, src.id, session_id, limit_turns=3)
+        if project_ctx is not None and project_ctx.rolling_summary:
+            prefix_sum = f"Earlier summary: {project_ctx.rolling_summary[:800]}"
+            history_text = f"{prefix_sum}\n{history_text}".strip() if history_text else prefix_sum
+        followup_tables = (
+            mem.recent_tables(ws_id, src.id, session_id, limit_turns=3)
+            if use_memory
+            else []
+        )
 
         default_ctx_tables = (
             ol_profile.max_context_tables
@@ -1677,7 +2086,7 @@ def create_app(
             database_name=src.database_name,
             session_id=session_id,
             conversation_history=history_text,
-            memory_turns_used=0 if ollama_opt else len(prior_turns),
+            memory_turns_used=len(prior_turns) if use_memory else 0,
             max_rows_override=req_max_rows,
             sql_policy=sql_policy,
         )
@@ -1715,7 +2124,7 @@ def create_app(
                 ),
             )
             out = plan.model_dump(mode="json")
-            if isinstance(store, SourceCatalogStore):
+            if isinstance(store, SourceCatalogStore) and not (project_ctx is not None and project_ctx.skip_turn_persist):
                 saved_meta = store.save_chat_turn(
                     ws_id,
                     session_id,
@@ -1756,6 +2165,7 @@ def create_app(
                 max_rows=effective_rows,
                 timeout_seconds=s.sql_query_timeout_seconds,
                 allowed_file_dir=s.secret_files_dir,
+                secret_vault=request.app.state.secret_vault,
             )
             is_truncated = len(rows) >= effective_rows and not (len(rows) == 1 and len(cols) == 1)
             structured, code_summary = format_structured_result(
@@ -1842,7 +2252,7 @@ def create_app(
                 }
             )
             out = final.model_dump(mode="json")
-            if isinstance(store, SourceCatalogStore):
+            if isinstance(store, SourceCatalogStore) and not (project_ctx is not None and project_ctx.skip_turn_persist):
                 saved_meta = store.save_chat_turn(
                     ws_id,
                     session_id,
@@ -1925,7 +2335,10 @@ def create_app(
                 raise ValidationError("No active snapshot for this source; run a scan first.")
 
         val = validate_read_only_sql(
-            raw_sql, snap, dialect=src.provider.value, max_rows=capped_rows
+            raw_sql,
+            snap,
+            dialect=resolve_sqlglot_dialect(src.provider.value, src.extra_options),
+            max_rows=capped_rows,
         )
         if not val.valid:
             return {
@@ -1946,6 +2359,7 @@ def create_app(
             max_rows=capped_rows,
             timeout_seconds=s.sql_query_timeout_seconds,
             allowed_file_dir=s.secret_files_dir,
+            secret_vault=app.state.secret_vault,
         )
         return {
             "valid": True,
