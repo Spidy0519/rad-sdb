@@ -22,7 +22,7 @@ from rich.table import Table
 from rad_sdb.core.paths import ensure_rad_home
 from rad_sdb.sdk.client import UDBClient
 
-__version__ = "0.1.2"
+__version__ = "0.1.3"
 _WILDCARD_HOSTS = frozenset({"0.0.0.0", "::"})  # nosec B104 - comparison only, default bind is 127.0.0.1
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost"})
 
