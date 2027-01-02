@@ -206,13 +206,21 @@ class MySQLConnector:
         engine = self._get_engine()
         include_udb = bool(self._spec.extra_options.get("include_udb_tables"))
         with engine.connect() as conn:
-            sql = (
-                "SELECT table_name, column_name, column_type, is_nullable, column_key "
-                "FROM information_schema.columns "
-                "WHERE table_schema = :db "
-                + ("" if include_udb else "AND table_name NOT LIKE '\\_udb\\_%' ")
-                + "ORDER BY table_name, ordinal_position"
-            )
+            if include_udb:
+                sql = (
+                    "SELECT table_name, column_name, column_type, is_nullable, column_key "
+                    "FROM information_schema.columns "
+                    "WHERE table_schema = :db "
+                    "ORDER BY table_name, ordinal_position"
+                )
+            else:
+                sql = (
+                    "SELECT table_name, column_name, column_type, is_nullable, column_key "
+                    "FROM information_schema.columns "
+                    "WHERE table_schema = :db "
+                    "AND table_name NOT LIKE '\\_udb\\_%' "
+                    "ORDER BY table_name, ordinal_position"
+                )
             rows = [
                 tuple(r)
                 for r in conn.execute(

@@ -70,10 +70,12 @@ def test_default_storage_mode_is_separate_and_no_silent_fallback(tmp_path: Path)
     with pytest.raises(ValueError, match="Invalid UDB_STORAGE_MODE"):
         build_container(bad_cfg)
 
+    blocker = tmp_path / "not_a_dir"
+    blocker.write_text("x", encoding="utf-8")
     broken_db_cfg = Settings(
         _env_file=None,
         storage_mode="separate",
-        metadata_db_url="sqlite:///Z:/nonexistent_dir_rad_test_999/cannot_create/meta.db",
+        metadata_db_url=f"sqlite:///{(blocker / 'meta.db').as_posix()}",
     )
     with pytest.raises(RuntimeError, match="Refusing to fall back"):
         build_container(broken_db_cfg)
