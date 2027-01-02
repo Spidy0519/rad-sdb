@@ -99,7 +99,10 @@ def test_projects_and_integrations_tabs_smoke(tmp_path: Path) -> None:
                 assert b"Active Global RAD-SDB AI Provider" in r_det.content
                 assert b"Choose a provider" in r_det.content
             if tab == "keys":
-                assert b"Generate Runtime API Key" in r_det.content
+                assert b"Create API Key" in r_det.content
+                assert b"pjk-create-modal" in r_det.content
+                assert b"pjk-edit-modal" in r_det.content
+                assert b"pjk-confirm-modal" in r_det.content
             if tab == "policy":
                 assert b"pjp-trust-card" in r_det.content
                 assert b"Role-Based Table Restrictions" in r_det.content

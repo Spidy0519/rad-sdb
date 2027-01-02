@@ -70,6 +70,12 @@ class UDBClient:
     def list_providers(self) -> list[str]:
         return list(self._request("GET", "/api/v1/providers").get("providers", []))
 
+    def list_providers_catalog(self) -> list[dict[str, Any]]:
+        return list(self._request("GET", "/api/v1/providers/catalog").get("providers", []))
+
+    def test_source_config(self, payload: dict[str, Any]) -> dict[str, Any]:
+        return self._request("POST", "/api/v1/sources/test-config", json=payload, timeout=30.0)
+
     def create_source(self, payload: dict[str, Any]) -> dict[str, Any]:
         return self._request("POST", "/api/v1/sources", json=payload)
 
@@ -95,6 +101,14 @@ class UDBClient:
             "POST",
             f"/api/v1/sources/{source_id}/scans",
             json={"trigger": trigger, "allow_empty_snapshot": allow_empty_snapshot},
+        )
+
+    def sync_source(self, source_id: str, *, force: bool = False) -> dict[str, Any]:
+        return self._request(
+            "POST",
+            f"/api/v1/sources/{source_id}/sync",
+            params={"force": "true" if force else "false"},
+            timeout=120.0,
         )
 
     def list_scans(self, source_id: str) -> list[dict[str, Any]]:
@@ -404,6 +418,18 @@ class UDBClient:
 
     def get_project_audit(self, project_id: str, *, limit: int = 50) -> list[dict[str, Any]]:
         return self._request("GET", f"/api/v1/projects/{project_id}/audit", params={"limit": limit})
+
+    def get_project_sessions(self, project_id: str, *, limit: int = 50) -> list[dict[str, Any]]:
+        return self._request("GET", f"/api/v1/projects/{project_id}/sessions", params={"limit": limit})
+
+    def get_project_session_messages(
+        self, project_id: str, session_id: str, *, user: str = "_shared", limit: int = 200
+    ) -> dict[str, Any]:
+        return self._request(
+            "GET",
+            f"/api/v1/projects/{project_id}/sessions/{session_id}/messages",
+            params={"user": user, "limit": limit},
+        )
 
     def get_projects_summary(self) -> dict[str, Any]:
         return self._request("GET", "/api/v1/projects/summary")

@@ -53,7 +53,11 @@ class ProjectRow(ControlBase):
     user_signing_secret_vault_key: Mapped[str | None] = mapped_column(String(255), nullable=True)
     max_rows: Mapped[int] = mapped_column(Integer, default=200, nullable=False)
     rate_limit_rpm: Mapped[int] = mapped_column(Integer, default=60, nullable=False)
+    expose_response: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     expose_sql: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    expose_tables: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    expose_structure: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    expose_trace: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     allow_system_catalogs: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     # Lifecycle: draft | active | paused | archived | deletion_pending | deleted
     status: Mapped[str] = mapped_column(String(32), default="draft", nullable=False, index=True)
@@ -164,13 +168,58 @@ class ProjectSessionMappingRow(ControlBase):
     internal_session_id: Mapped[str] = mapped_column(String(255), nullable=False, unique=True)
     source_id: Mapped[str] = mapped_column(String(64), nullable=False)
     snapshot_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    title: Mapped[str] = mapped_column(String(200), default="New conversation", nullable=False)
+    rolling_summary: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    message_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    last_message_preview: Mapped[str] = mapped_column(String(500), default="", nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
     last_used_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
 
     __table_args__ = (
         UniqueConstraint(
             "project_id", "external_user_id", "external_session_id", name="uq_proj_user_ext_sess"
         ),
+        Index("ix_proj_sess_proj_user_upd", "project_id", "external_user_id", "updated_at"),
+    )
+
+
+class ProjectChatMessageRow(ControlBase):
+    """Authoritative centralized chat messages isolated by (project, user, session).
+
+    Stored strictly in RAD-SDB's control database so customer source databases
+    are never modified and external chat apps need zero local message tables.
+    """
+
+    __tablename__ = "project_chat_messages"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    session_mapping_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("project_session_mappings.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    project_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    external_user_id: Mapped[str] = mapped_column(String(200), nullable=False)
+    external_session_id: Mapped[str] = mapped_column(String(128), nullable=False)
+    seq: Mapped[int] = mapped_column(Integer, nullable=False)
+    role: Mapped[str] = mapped_column(String(16), nullable=False)
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+    idempotency_key: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    sql_text: Mapped[str | None] = mapped_column(Text, nullable=True)
+    referenced_tables_json: Mapped[list[str]] = mapped_column(JSON, default=list)
+    summary_text: Mapped[str | None] = mapped_column(Text, nullable=True)
+    table_meta_json: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+    structured_output_json: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+    trace_json: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+    snapshot_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, nullable=False)
+
+    __table_args__ = (
+        UniqueConstraint("session_mapping_id", "seq", name="uq_pcm_session_seq"),
+        UniqueConstraint("session_mapping_id", "idempotency_key", name="uq_pcm_session_idemp"),
+        Index("ix_pcm_scope_order", "project_id", "external_user_id", "external_session_id", "seq"),
     )
 
 

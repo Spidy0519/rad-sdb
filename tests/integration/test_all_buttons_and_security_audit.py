@@ -246,15 +246,16 @@ def test_every_dashboard_route_button_form_and_security_fix(tmp_path: Path) -> N
         assert r_kcreate.status_code == 302
         r_keys_page = dc.get(f"/projects/{proj_id}/?tab=keys")
         assert r_keys_page.status_code == 200
-        # One-time secret box shown ONCE
-        assert b"pj-once-secret" in r_keys_page.content
-        # No inline onsubmit JavaScript breakout!
+        # Floating Create/Rotate modal shows full secret automatically
+        assert b"pjk-created-modal" in r_keys_page.content
+        assert b"pjk-once-secret-input" in r_keys_page.content
+        # No inline onsubmit JavaScript breakout! Uses custom in-page confirmation modal.
         assert b"onsubmit=" not in r_keys_page.content
-        assert b"data-confirm-msg=" in r_keys_page.content
+        assert b"pjk-confirm-modal" in r_keys_page.content
 
-        # Refresh clears one-time secret
+        # Refresh clears one-time secret modal
         r_keys_refresh = dc.get(f"/projects/{proj_id}/?tab=keys")
-        assert b"pj-once-secret" not in r_keys_refresh.content
+        assert b"pjk-created-modal" not in r_keys_refresh.content
 
         key_list = api.get(f"/api/v1/projects/{proj_id}/api-keys").json()
         key_id = key_list[0]["id"]
@@ -266,7 +267,8 @@ def test_every_dashboard_route_button_form_and_security_fix(tmp_path: Path) -> N
         ).status_code == 302
         assert dc.post(f"/projects/{proj_id}/keys/", {"action": "rotate", "key_id": key_id}).status_code == 302
         r_rot_page = dc.get(f"/projects/{proj_id}/?tab=keys")
-        assert b"pj-once-secret" in r_rot_page.content
+        assert b"pjk-created-modal" in r_rot_page.content
+        assert b"pjk-once-secret-input" in r_rot_page.content
         new_key_list = api.get(f"/api/v1/projects/{proj_id}/api-keys").json()
         new_key_id = next(k["id"] for k in new_key_list if k["status"] == "active")
         assert dc.post(f"/projects/{proj_id}/keys/", {"action": "revoke", "key_id": new_key_id}).status_code == 302

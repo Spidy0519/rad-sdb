@@ -331,20 +331,31 @@ class SearchIndexRow(Base):
 
 
 class ChatSessionRow(Base):
-    """Per-database conversation thread stored inside the connected DB (no local files)."""
+    """Per-database conversation thread stored inside the connected DB (built-in + external API)."""
 
     __tablename__ = "_udb_chat_sessions"
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True)
     workspace_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
     source_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    project_id: Mapped[str] = mapped_column(String(64), nullable=False, default="", index=True)
+    user_id: Mapped[str] = mapped_column(String(128), nullable=False, default="_admin", index=True)
+    external_session_id: Mapped[str] = mapped_column(String(128), nullable=False, default="", index=True)
     title: Mapped[str] = mapped_column(String(200), nullable=False, default="New Chat")
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="active")
+    message_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    last_message_preview: Mapped[str] = mapped_column(String(500), nullable=False, default="")
+    last_message_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
 
+    __table_args__ = (
+        Index("ix_udb_cs_scope_upd", "workspace_id", "project_id", "user_id", "updated_at"),
+    )
+
 
 class ChatTurnRow(Base):
-    """Single Q&A turn inside a ``_udb_chat_sessions`` thread (metadata + SQL + summary only)."""
+    """Single Q&A turn inside a ``_udb_chat_sessions`` thread (metadata + SQL + summary + external message fields)."""
 
     __tablename__ = "_udb_chat_turns"
 
@@ -357,13 +368,21 @@ class ChatTurnRow(Base):
     )
     workspace_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
     source_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    project_id: Mapped[str] = mapped_column(String(64), nullable=False, default="", index=True)
+    user_id: Mapped[str] = mapped_column(String(128), nullable=False, default="_admin", index=True)
+    external_session_id: Mapped[str] = mapped_column(String(128), nullable=False, default="")
+    seq: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    idempotency_key: Mapped[str | None] = mapped_column(String(128), nullable=True)
     question: Mapped[str] = mapped_column(Text, nullable=False)
     normalized_question: Mapped[str] = mapped_column(Text, default="")
     intent: Mapped[str] = mapped_column(String(32), default="data_query")
     sql: Mapped[str] = mapped_column(Text, default="")
     referenced_tables_json: Mapped[list[str]] = mapped_column(JSON, default=list)
     response_summary: Mapped[str] = mapped_column(Text, default="")
+    assistant_content: Mapped[str] = mapped_column(Text, default="")
     structured_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    table_meta_json: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+    trace_json: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
     summary_source: Mapped[str] = mapped_column(String(16), default="code")
     provider_used: Mapped[str] = mapped_column(String(64), default="builtin")
     model_used: Mapped[str] = mapped_column(String(128), default="")
@@ -375,3 +394,56 @@ class ChatTurnRow(Base):
     tokens_saved_pct: Mapped[float] = mapped_column(Float, default=0.0)
     reasoning_steps_json: Mapped[list[str]] = mapped_column(JSON, default=list)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+
+    __table_args__ = (
+        Index("ix_udb_ct_sess_seq", "session_id", "seq"),
+        Index("ix_udb_ct_sess_idemp", "session_id", "idempotency_key"),
+    )
+
+
+class MemorySummaryRow(Base):
+    """Rolling conversation summary stored inside the connected source database."""
+
+    __tablename__ = "_udb_memory_summaries"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    session_id: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey("_udb_chat_sessions.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    workspace_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    source_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    project_id: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    user_id: Mapped[str] = mapped_column(String(128), nullable=False, default="_admin")
+    summary: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    covered_from_seq: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    covered_to_seq: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+
+
+class MemoryContextRow(Base):
+    """Persistent conversation context & memory snapshot metadata inside the source DB."""
+
+    __tablename__ = "_udb_memory_context"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    session_id: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey("_udb_chat_sessions.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    workspace_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    source_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    project_id: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    user_id: Mapped[str] = mapped_column(String(128), nullable=False, default="_admin")
+    context_key: Mapped[str] = mapped_column(String(64), nullable=False)
+    context_value_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    snapshot_id: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+
+    __table_args__ = (
+        UniqueConstraint("session_id", "context_key", name="uq_udb_mem_ctx_key"),
+    )

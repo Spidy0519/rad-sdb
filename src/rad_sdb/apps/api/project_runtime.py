@@ -31,6 +31,8 @@ class ProjectRuntimeContext:
     max_rows: int
     request_id: str
     cache_scope: str
+    rolling_summary: str = ""
+    skip_turn_persist: bool = False
 
 
 class ProjectAIManagerPool:

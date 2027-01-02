@@ -5,6 +5,7 @@ from __future__ import annotations
 from sqlalchemy import Engine, create_engine, inspect, text
 from sqlalchemy.engine import URL
 
+from rad_sdb.core.db_providers import mask_connection_url, validate_database_host
 from rad_sdb.core.errors import ConnectorError
 from rad_sdb.core.secrets import SecretResolver
 
@@ -49,6 +50,7 @@ class MSSQLConnector:
     def __init__(self, spec: SourceConnectionSpec, secret_resolver: SecretResolver) -> None:
         self._spec = spec
         self._resolver = secret_resolver
+        self.provider = spec.provider.lower()
         self._engine: Engine | None = None
 
     def _get_engine(self) -> Engine:
@@ -63,22 +65,27 @@ class MSSQLConnector:
                 "(macOS: brew install unixodbc msodbcsql18; Ubuntu: apt install msodbcsql18)."
             ) from exc
 
+        host = validate_database_host(self._spec.host or "127.0.0.1")
         password = self._resolver.resolve(self._spec.secret_ref)
         driver = str(self._spec.extra_options.get("odbc_driver") or "ODBC Driver 17 for SQL Server")
         trust_cert = "yes" if self._spec.extra_options.get("trust_server_certificate") is True else "no"
+        ssl_mode = str(self._spec.extra_options.get("ssl_mode") or "").strip().lower()
+        q: dict[str, str] = {"driver": driver, "TrustServerCertificate": trust_cert}
+        if ssl_mode in ("encrypt", "strict", "require", "required"):
+            q["Encrypt"] = "yes"
+        elif ssl_mode in ("optional", "disable", "disabled"):
+            q["Encrypt"] = "no"
         url = URL.create(
             drivername="mssql+pyodbc",
             username=self._spec.username,
             password=password,
-            host=self._spec.host or "127.0.0.1",
+            host=host,
             port=self._spec.port or 1433,
             database=self._spec.database_name,
-            query={
-                "driver": driver,
-                "TrustServerCertificate": trust_cert,
-            },
+            query=q,
         )
-        self._engine = create_engine(url, pool_pre_ping=True, future=True)
+        timeout_s = max(1, min(int(self._spec.extra_options.get("connect_timeout") or 15), 60))
+        self._engine = create_engine(url, pool_pre_ping=True, future=True, connect_args={"timeout": timeout_s})
         return self._engine
 
     def capabilities(self) -> ConnectorCapabilities:
@@ -117,7 +124,7 @@ class MSSQLConnector:
                 ok=False,
                 provider=self.provider,
                 read_only_verified=False,
-                message=f"SQL Server connection failed: {exc}",
+                message=f"SQL Server connection failed: {mask_connection_url(str(exc))}",
             )
 
     def compute_live_fingerprint(self) -> LiveSchemaFingerprint:

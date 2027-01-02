@@ -9,9 +9,6 @@ from __future__ import annotations
 
 import json
 import re
-import secrets
-import threading
-import time
 from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import quote_plus
@@ -23,35 +20,6 @@ from rad_sdb.sdk.client import UDBAPIError
 
 from .excel_export import build_csv_bytes, build_xlsx_workbook
 from .views import _client, _render_error, _shell_context
-
-# Server-side single-read TTL stash so raw API keys and diagnostic sample rows
-# NEVER sit inside Django's signed (unencrypted) session cookie.
-_EPHEMERAL_LOCK = threading.Lock()
-_EPHEMERAL_STASH: dict[str, tuple[float, Any]] = {}
-_EPHEMERAL_TTL_SECONDS = 120.0
-
-
-def _stash_put(value: Any) -> str:
-    now = time.monotonic()
-    tok = secrets.token_urlsafe(24)
-    with _EPHEMERAL_LOCK:
-        expired = [k for k, (exp, _v) in _EPHEMERAL_STASH.items() if exp <= now]
-        for k in expired:
-            _EPHEMERAL_STASH.pop(k, None)
-        _EPHEMERAL_STASH[tok] = (now + _EPHEMERAL_TTL_SECONDS, value)
-    return tok
-
-
-def _stash_pop(token: Any) -> Any:
-    if not isinstance(token, str) or not token:
-        return None
-    now = time.monotonic()
-    with _EPHEMERAL_LOCK:
-        entry = _EPHEMERAL_STASH.pop(token, None)
-    if entry is None:
-        return None
-    exp, val = entry
-    return val if exp > now else None
 
 _VALID_PROJECT_TABS = frozenset(
     {"overview", "chat", "catalog", "ai", "keys", "policy", "integration", "logs"}
@@ -210,6 +178,175 @@ resp = requests.post(
 resp.raise_for_status()
 print(resp.json()["choices"][0]["message"]["content"])"""
 
+    base = base_url.rstrip("/")
+    memory_ex = f"""import os, requests
+
+BASE = "{base}"
+HEADERS = {{"Authorization": f"Bearer {{os.environ['RAD_PROJECT_API_KEY']}}"}}
+USER = "external-user-123"
+
+# 1. Create a fresh isolated session in RAD-SDB
+s = requests.post(f"{{BASE}}/v1/sessions", headers=HEADERS, json={{"user": USER, "title": "New Chat"}}, timeout=15)
+s.raise_for_status()
+session_id = s.json()["session_id"]
+
+# 2. Send ONLY the latest user message (RAD-SDB loads follow-up memory & persists automatically)
+r1 = requests.post(f"{{BASE}}/v1/chat/completions", headers=HEADERS, json={{
+    "model": "rad-project",
+    "session_id": session_id,
+    "user": USER,
+    "messages": [{{"role": "user", "content": "Show total records"}}],
+    "idempotency_key": "turn-001",
+    "stream": False,
+}}, timeout=60)
+print(r1.json()["choices"][0]["message"]["content"])
+
+# 3. Follow-up question (no need to resend history!)
+r2 = requests.post(f"{{BASE}}/v1/chat/completions", headers=HEADERS, json={{
+    "model": "rad-project",
+    "session_id": session_id,
+    "user": USER,
+    "messages": [{{"role": "user", "content": "Group them by department"}}],
+    "stream": False,
+}}, timeout=60)
+print(r2.json()["choices"][0]["message"]["content"])
+
+# 4. List conversations & load ordered messages later
+sessions = requests.get(f"{{BASE}}/v1/sessions", headers=HEADERS, params={{"user": USER}}, timeout=15).json()
+history = requests.get(f"{{BASE}}/v1/sessions/{{session_id}}/messages", headers=HEADERS, params={{"user": USER}}, timeout=15).json()"""
+
+    thin_proxy_ex = f"""# Minimal zero-DB FastAPI backend proxy (pip install fastapi uvicorn httpx)
+# Chat history, memory, SQL safety, and metadata are ALL managed by RAD-SDB.
+import os, httpx
+from fastapi import FastAPI, HTTPException
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+
+RAD_BASE = os.getenv("RAD_API_BASE_URL", "{base}").rstrip("/")
+RAD_KEY = os.environ["RAD_PROJECT_API_KEY"]  # rad_pk_... (server-side ONLY)
+HEADERS = {{"Authorization": f"Bearer {{RAD_KEY}}"}}
+
+app = FastAPI(title="My Chat App (Zero-DB Proxy)")
+
+class ChatIn(BaseModel):
+    content: str
+    user: str = "external-user-123"
+    stream: bool = False
+
+class SessionIn(BaseModel):
+    user: str = "external-user-123"
+    title: str = "New conversation"
+
+@app.get("/api/health")
+def health():
+    r = httpx.get(f"{{RAD_BASE}}/v1/project/me", headers=HEADERS, timeout=10)
+    return {{"ok": r.status_code == 200, "rad_sdb": r.json() if r.status_code == 200 else None}}
+
+@app.get("/api/sessions")
+def list_sessions(user: str = "external-user-123"):
+    r = httpx.get(f"{{RAD_BASE}}/v1/sessions", headers=HEADERS, params={{"user": user}}, timeout=15)
+    r.raise_for_status()
+    return r.json()["sessions"]
+
+@app.post("/api/sessions", status_code=201)
+def create_session(body: SessionIn):
+    r = httpx.post(f"{{RAD_BASE}}/v1/sessions", headers=HEADERS, json=body.model_dump(), timeout=15)
+    r.raise_for_status()
+    return r.json()
+
+@app.get("/api/sessions/{{session_id}}/messages")
+def get_messages(session_id: str, user: str = "external-user-123"):
+    r = httpx.get(f"{{RAD_BASE}}/v1/sessions/{{session_id}}/messages", headers=HEADERS, params={{"user": user}}, timeout=15)
+    if r.status_code == 404:
+        raise HTTPException(404, "Session not found")
+    r.raise_for_status()
+    return r.json()["messages"]
+
+@app.patch("/api/sessions/{{session_id}}")
+def rename_session(session_id: str, body: SessionIn):
+    r = httpx.patch(f"{{RAD_BASE}}/v1/sessions/{{session_id}}", headers=HEADERS, json=body.model_dump(), timeout=15)
+    r.raise_for_status()
+    return r.json()
+
+@app.delete("/api/sessions/{{session_id}}")
+def delete_session(session_id: str, user: str = "external-user-123"):
+    r = httpx.delete(f"{{RAD_BASE}}/v1/sessions/{{session_id}}", headers=HEADERS, params={{"user": user}}, timeout=15)
+    r.raise_for_status()
+    return r.json()
+
+@app.post("/api/sessions/{{session_id}}/chat")
+def send_message(session_id: str, body: ChatIn):
+    # Preferred format: send ONLY the latest user message — RAD-SDB loads memory & persists!
+    payload = {{
+        "model": "rad-project",
+        "session_id": session_id,
+        "user": body.user,
+        "messages": [{{"role": "user", "content": body.content}}],
+        "stream": False,
+    }}
+    r = httpx.post(f"{{RAD_BASE}}/v1/chat/completions", headers=HEADERS, json=payload, timeout=90)
+    if r.status_code >= 400:
+        raise HTTPException(r.status_code, r.text)
+    data = r.json()
+    return {{
+        "session_id": data["session_id"],
+        "answer": data["choices"][0]["message"]["content"],
+        "rad_data": data.get("rad_data"),
+    }}
+
+# Drop your own HTML/CSS/JS UI inside ./frontend and serve it directly:
+app.mount("/", StaticFiles(directory="frontend", html=True), name="ui")"""
+
+    frontend_js_ex = """// Drop-in JavaScript wiring for ANY custom UI (talks only to YOUR thin backend proxy)
+const USER_ID = "external-user-123";
+let activeSessionId = null;
+
+async function api(path, opts = {}) {
+  const res = await fetch(path, {
+    headers: { "Content-Type": "application/json", ...(opts.headers || {}) },
+    ...opts,
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.detail || "Request failed");
+  return data;
+}
+
+// 1. Load sidebar conversation history from RAD-SDB
+async function loadSidebar() {
+  return await api(`/api/sessions?user=${encodeURIComponent(USER_ID)}`);
+}
+
+// 2. Start a brand-new isolated conversation
+async function newChat(title = "New conversation") {
+  const s = await api("/api/sessions", {
+    method: "POST",
+    body: JSON.stringify({ user: USER_ID, title }),
+  });
+  activeSessionId = s.session_id;
+  return s;
+}
+
+// 3. Load old messages when user clicks a conversation
+async function openChat(sessionId) {
+  activeSessionId = sessionId;
+  return await api(`/api/sessions/${encodeURIComponent(sessionId)}/messages?user=${encodeURIComponent(USER_ID)}`);
+}
+
+// 4. Send latest message only (follow-up memory is handled inside RAD-SDB!)
+async function sendChat(text) {
+  if (!activeSessionId) await newChat();
+  return await api(`/api/sessions/${encodeURIComponent(activeSessionId)}/chat`, {
+    method: "POST",
+    body: JSON.stringify({ content: text, user: USER_ID }),
+  });
+}
+
+// 5. Rename or delete directly in RAD-SDB
+const renameChat = (sid, title) =>
+  api(`/api/sessions/${encodeURIComponent(sid)}`, { method: "PATCH", body: JSON.stringify({ user: USER_ID, title }) });
+const deleteChat = (sid) =>
+  api(`/api/sessions/${encodeURIComponent(sid)}?user=${encodeURIComponent(USER_ID)}`, { method: "DELETE" });"""
+
     return {
         "curl": curl_ex,
         "python": python_ex,
@@ -217,6 +354,9 @@ print(resp.json()["choices"][0]["message"]["content"])"""
         "php": php_ex,
         "sse": sse_ex,
         "hmac": hmac_ex,
+        "memory": memory_ex,
+        "thin_proxy": thin_proxy_ex,
+        "frontend_js": frontend_js_ex,
     }
 
 
@@ -312,7 +452,7 @@ def project_detail_view(request: HttpRequest, project_id: str) -> HttpResponse:
     """Dedicated per-project workspace with segmented tabs & interactive Live Chat UI."""
     try:
         tab = _safe_tab(request.GET.get("tab", "overview"))
-        once_raw = _stash_pop(request.session.pop(f"rad_once_key_{project_id}", None))
+        once_raw = request.session.pop(f"rad_once_key_{project_id}", None)
         once_key_info = once_raw if isinstance(once_raw, dict) else ({"secret": once_raw} if once_raw else None)
         with _client() as c:
             ctx = _shell_context(c, active_nav="projects", breadcrumb="Project Workspace")
@@ -326,8 +466,16 @@ def project_detail_view(request: HttpRequest, project_id: str) -> HttpResponse:
                     snapshots = []
             if project.get("active_snapshot_id"):
                 try:
-                    objs = c.list_objects(project["active_snapshot_id"], limit=200)
-                    catalog_tables = objs.get("items") or []
+                    offset = 0
+                    catalog_tables = []
+                    while offset < 5000:
+                        objs = c.list_objects(project["active_snapshot_id"], limit=500, offset=offset)
+                        items = objs.get("items") or []
+                        catalog_tables.extend(items)
+                        next_off = objs.get("next_offset")
+                        if not items or next_off is None:
+                            break
+                        offset = int(next_off)
                 except Exception:
                     catalog_tables = []
 
@@ -338,8 +486,10 @@ def project_detail_view(request: HttpRequest, project_id: str) -> HttpResponse:
             allowed_table_names: list[str] = []
             for obj in catalog_tables:
                 tname = obj.get("name", "")
-                p = perm_map.get(tname.lower(), {})
-                is_allowed = bool(p.get("is_allowed", False))
+                is_udb = tname.lower().startswith("_udb_")
+                p = perm_map.get(tname.lower())
+                # Auto-allow _udb_* metadata tables by default when no explicit policy row exists yet
+                is_allowed = bool(p.get("is_allowed", False)) if p is not None else is_udb
                 if is_allowed:
                     allowed_table_names.append(tname)
                 table_rows.append(
@@ -349,9 +499,14 @@ def project_detail_view(request: HttpRequest, project_id: str) -> HttpResponse:
                         "object_type": obj.get("object_type", "table"),
                         "column_count": len(obj.get("columns") or []),
                         "is_allowed": is_allowed,
-                        "blocked_columns": ", ".join(p.get("blocked_columns") or []),
+                        "is_udb": is_udb,
+                        "blocked_columns": ", ".join((p or {}).get("blocked_columns") or []),
                     }
                 )
+            # Show _udb_* metadata tables first so users immediately see & manage them
+            table_rows.sort(
+                key=lambda r: (0 if r["is_udb"] else 1, r["schema_name"].lower(), r["table_name"].lower())
+            )
 
             starter_prompts = [f"Show sample records from {t}" for t in allowed_table_names[:4]]
             if not starter_prompts and allowed_table_names:
@@ -361,6 +516,22 @@ def project_detail_view(request: HttpRequest, project_id: str) -> HttpResponse:
 
             requests_log = c.get_project_requests(project_id, limit=40)
             audit_log = c.get_project_audit(project_id, limit=40)
+            external_sessions: list[dict[str, Any]] = []
+            selected_session_detail: dict[str, Any] | None = None
+            if tab == "logs":
+                try:
+                    external_sessions = c.get_project_sessions(project_id, limit=50)
+                except Exception:
+                    external_sessions = []
+                sel_sid = request.GET.get("chat_session", "").strip()
+                sel_user = request.GET.get("chat_user", "").strip() or "_shared"
+                if sel_sid:
+                    try:
+                        selected_session_detail = c.get_project_session_messages(
+                            project_id, sel_sid, user=sel_user, limit=200
+                        )
+                    except Exception:
+                        selected_session_detail = None
             err_cnt = sum(1 for r in requests_log if int(r.get("status_code") or 0) >= 400)
             avg_ms = (
                 round(sum(float(r.get("duration_ms") or 0.0) for r in requests_log) / len(requests_log), 1)
@@ -398,6 +569,8 @@ def project_detail_view(request: HttpRequest, project_id: str) -> HttpResponse:
                     "starter_prompts": starter_prompts,
                     "requests_log": requests_log,
                     "audit_log": audit_log,
+                    "external_sessions": external_sessions,
+                    "selected_session_detail": selected_session_detail,
                     "proj_stats": {
                         "requests": len(requests_log),
                         "errors": err_cnt,
@@ -410,7 +583,7 @@ def project_detail_view(request: HttpRequest, project_id: str) -> HttpResponse:
                     "examples": examples,
                     "once_key_info": once_key_info,
                     "once_secret": once_key_info.get("secret") if once_key_info else None,
-                    "ai_test_result": _stash_pop(request.session.pop(f"rad_test_ai_{project_id}", None)),
+                    "ai_test_result": request.session.pop(f"rad_test_ai_{project_id}", None),
                     "msg": request.GET.get("msg"),
                     "err": request.GET.get("err"),
                 }
@@ -435,8 +608,16 @@ def project_update_action(request: HttpRequest, project_id: str) -> HttpResponse
             payload["max_rows"] = int(request.POST["max_rows"])
         if "rate_limit_rpm" in request.POST and request.POST["rate_limit_rpm"].strip():
             payload["rate_limit_rpm"] = int(request.POST["rate_limit_rpm"])
+        if "expose_response_present" in request.POST:
+            payload["expose_response"] = request.POST.get("expose_response") == "1"
         if "expose_sql_present" in request.POST:
             payload["expose_sql"] = request.POST.get("expose_sql") == "1"
+        if "expose_tables_present" in request.POST:
+            payload["expose_tables"] = request.POST.get("expose_tables") == "1"
+        if "expose_structure_present" in request.POST:
+            payload["expose_structure"] = request.POST.get("expose_structure") == "1"
+        if "expose_trace_present" in request.POST:
+            payload["expose_trace"] = request.POST.get("expose_trace") == "1"
         if "allow_system_catalogs_present" in request.POST:
             payload["allow_system_catalogs"] = request.POST.get("allow_system_catalogs") == "1"
         if request.POST.get("user_signing_secret", "").strip():
@@ -456,25 +637,49 @@ def project_permissions_action(request: HttpRequest, project_id: str) -> HttpRes
     if request.method != "POST":
         return redirect("project_detail", project_id=project_id)
     try:
-        allowed_set = {t.strip().lower() for t in request.POST.getlist("allowed_tables")}
-        table_names = request.POST.getlist("all_tables")
-        schema_names = request.POST.getlist("all_schemas")
+        raw_json = str(request.POST.get("permissions_json") or "").strip()
         entries: list[dict[str, Any]] = []
-        for idx, tname in enumerate(table_names):
-            clean_t = tname.strip()
-            if not clean_t:
-                continue
-            sname = schema_names[idx].strip() if idx < len(schema_names) else ""
-            raw_blocked = request.POST.get(f"blocked_{clean_t}", "")
-            blocked_cols = [c.strip() for c in raw_blocked.split(",") if c.strip()]
-            entries.append(
-                {
-                    "schema_name": sname,
-                    "table_name": clean_t,
-                    "is_allowed": clean_t.lower() in allowed_set,
-                    "blocked_columns": blocked_cols,
-                }
-            )
+        if raw_json:
+            parsed = json.loads(raw_json)
+            if isinstance(parsed, list):
+                for item in parsed:
+                    if not isinstance(item, dict):
+                        continue
+                    clean_t = str(item.get("table_name") or "").strip()
+                    if not clean_t:
+                        continue
+                    raw_b = item.get("blocked_columns") or []
+                    if isinstance(raw_b, str):
+                        blocked_cols = [c.strip() for c in raw_b.split(",") if c.strip()]
+                    else:
+                        blocked_cols = [str(c).strip() for c in raw_b if str(c).strip()]
+                    entries.append(
+                        {
+                            "schema_name": str(item.get("schema_name") or "").strip(),
+                            "table_name": clean_t,
+                            "is_allowed": bool(item.get("is_allowed", False)),
+                            "blocked_columns": blocked_cols,
+                        }
+                    )
+        else:
+            allowed_set = {t.strip().lower() for t in request.POST.getlist("allowed_tables")}
+            table_names = request.POST.getlist("all_tables")
+            schema_names = request.POST.getlist("all_schemas")
+            for idx, tname in enumerate(table_names):
+                clean_t = tname.strip()
+                if not clean_t:
+                    continue
+                sname = schema_names[idx].strip() if idx < len(schema_names) else ""
+                raw_blocked = request.POST.get(f"blocked_{clean_t}", "")
+                blocked_cols = [c.strip() for c in raw_blocked.split(",") if c.strip()]
+                entries.append(
+                    {
+                        "schema_name": sname,
+                        "table_name": clean_t,
+                        "is_allowed": clean_t.lower() in allowed_set,
+                        "blocked_columns": blocked_cols,
+                    }
+                )
         with _client() as c:
             c.update_project_permissions(project_id, entries)
         return _redir(f"/projects/{project_id}/?tab=catalog", msg="Table & column policy saved.")
@@ -520,7 +725,7 @@ def project_ai_action(request: HttpRequest, project_id: str) -> HttpResponse:
         with _client() as c:
             if action == "test":
                 res = c.test_project_ai_config(project_id)
-                request.session[f"rad_test_ai_{project_id}"] = _stash_put(res)
+                request.session[f"rad_test_ai_{project_id}"] = res
                 return _redir(f"/projects/{project_id}/?tab=ai")
             if action == "delete":
                 c.delete_project_ai_config(project_id)
@@ -577,7 +782,7 @@ def project_ai_action(request: HttpRequest, project_id: str) -> HttpResponse:
             c.update_project_ai_config(project_id, payload)
             if request.POST.get("test_after_save") == "1":
                 res = c.test_project_ai_config(project_id)
-                request.session[f"rad_test_ai_{project_id}"] = _stash_put(res)
+                request.session[f"rad_test_ai_{project_id}"] = res
                 return _redir(f"/projects/{project_id}/?tab=ai", msg="AI configuration saved and tested.")
         return _redir(f"/projects/{project_id}/?tab=ai", msg="AI configuration saved.")
     except UDBAPIError as exc:
@@ -616,29 +821,41 @@ def project_key_action(request: HttpRequest, project_id: str) -> HttpResponse:
     try:
         with _client() as c:
             if action == "create":
+                exp_mode = request.POST.get("expiration_mode", "never").strip()
                 exp_days = request.POST.get("expires_in_days", "").strip()
+                custom_date = request.POST.get("expires_custom_date", "").strip()
                 rpm_val = request.POST.get("rate_limit_rpm", "").strip()
-                res = c.create_project_api_key(
-                    project_id,
-                    {
-                        "name": request.POST.get("name", "default").strip() or "default",
-                        "scopes": ["chat"],
-                        "expires_in_days": int(exp_days) if exp_days else None,
-                        "rate_limit_rpm": int(rpm_val) if rpm_val else None,
-                    },
-                )
+                scopes = [s.strip() for s in request.POST.getlist("scopes") if s.strip()] or ["chat"]
+                create_payload: dict[str, Any] = {
+                    "name": request.POST.get("name", "default").strip() or "default",
+                    "scopes": scopes,
+                    "rate_limit_rpm": int(rpm_val) if rpm_val else None,
+                }
+                if exp_mode == "custom" and custom_date:
+                    create_payload["expires_at"] = custom_date
+                elif exp_mode in ("7", "30", "60", "90"):
+                    create_payload["expires_in_days"] = int(exp_mode)
+                elif exp_days:
+                    create_payload["expires_in_days"] = int(exp_days)
+                res = c.create_project_api_key(project_id, create_payload)
                 ak = res.get("api_key") or {}
                 raw_sec = res["secret"]
-                request.session[f"rad_once_key_{project_id}"] = _stash_put({
+                request.session[f"rad_once_key_{project_id}"] = {
                     "secret": raw_sec,
                     "name": ak.get("name", "default"),
                     "id": ak.get("id", ""),
                     "prefix": ak.get("key_prefix", ""),
+                    "scopes": ak.get("scopes") or ["chat"],
+                    "rate_limit_rpm": ak.get("rate_limit_rpm"),
+                    "status": ak.get("status", "active"),
+                    "created_at": str(ak.get("created_at") or "")[:19],
+                    "expires_at": str(ak.get("expires_at") or "")[:10] if ak.get("expires_at") else "Never",
+                    "is_rotated": False,
                     "env_line": f"RAD_PROJECT_API_KEY={raw_sec}",
-                })
+                }
                 return _redir(
                     f"/projects/{project_id}/?tab=keys",
-                    msg="API key created. Copy the secret now — it will not be shown again after leaving this page.",
+                    msg="API key created successfully.",
                 )
             if action == "edit" and key_id:
                 rpm_val = request.POST.get("rate_limit_rpm", "").strip()
@@ -646,22 +863,39 @@ def project_key_action(request: HttpRequest, project_id: str) -> HttpResponse:
                     "name": request.POST.get("name", "").strip(),
                     "rate_limit_rpm": int(rpm_val) if rpm_val else None,
                 }
+                scopes_edit = [s.strip() for s in request.POST.getlist("scopes") if s.strip()]
+                if scopes_edit:
+                    payload["scopes"] = scopes_edit
+                exp_mode = request.POST.get("expiration_mode", "keep").strip()
+                custom_date = request.POST.get("expires_custom_date", "").strip()
+                if exp_mode == "never":
+                    payload["clear_expires_at"] = True
+                elif exp_mode == "custom" and custom_date:
+                    payload["expires_at"] = custom_date
+                elif exp_mode in ("7", "30", "60", "90"):
+                    payload["expires_in_days"] = int(exp_mode)
                 c.update_project_api_key(project_id, key_id, payload)
                 return _redir(f"/projects/{project_id}/?tab=keys", msg="API key updated.")
             if action == "rotate" and key_id:
                 res = c.rotate_project_api_key(project_id, key_id)
                 ak = res.get("api_key") or {}
                 raw_sec = res["secret"]
-                request.session[f"rad_once_key_{project_id}"] = _stash_put({
+                request.session[f"rad_once_key_{project_id}"] = {
                     "secret": raw_sec,
                     "name": ak.get("name", "default"),
                     "id": ak.get("id", ""),
                     "prefix": ak.get("key_prefix", ""),
+                    "scopes": ak.get("scopes") or ["chat"],
+                    "rate_limit_rpm": ak.get("rate_limit_rpm"),
+                    "status": ak.get("status", "active"),
+                    "created_at": str(ak.get("created_at") or "")[:19],
+                    "expires_at": str(ak.get("expires_at") or "")[:19] if ak.get("expires_at") else "Never",
+                    "is_rotated": True,
                     "env_line": f"RAD_PROJECT_API_KEY={raw_sec}",
-                })
+                }
                 return _redir(
                     f"/projects/{project_id}/?tab=keys",
-                    msg="API key rotated. Copy the new secret now — the previous key is revoked.",
+                    msg="API key rotated. Copy your new full key from the popup dialog — the previous key is revoked.",
                 )
             if action == "revoke" and key_id:
                 c.revoke_project_api_key(project_id, key_id)
@@ -915,7 +1149,7 @@ def integrations_view(request: HttpRequest) -> HttpResponse:
                 selected = projects[0]
             base_url = overview.get("api_base_url") or ctx.get("api_url", "http://127.0.0.1:8000")
             examples = _build_integration_examples(base_url, selected["id"] if selected else "proj_xxx")
-            diag = _stash_pop(request.session.pop("rad_int_diag", None))
+            diag = request.session.pop("rad_int_diag", None)
             ctx.update(
                 {
                     "overview": overview,
@@ -949,7 +1183,7 @@ def integrations_test_action(request: HttpRequest) -> HttpResponse:
     try:
         with _client() as c:
             res = c.test_public_api_readiness(project_id, question=question)
-        request.session["rad_int_diag"] = _stash_put(res)
+        request.session["rad_int_diag"] = res
         return redirect(f"/integrations/?project_id={quote_plus(project_id)}")
     except UDBAPIError as exc:
         return _redir(f"/integrations/?project_id={quote_plus(project_id)}", err=exc.message)

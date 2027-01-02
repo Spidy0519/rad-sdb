@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field, field_validator
 
 from .errors import SecretResolutionError
 
-ALLOWED_SCHEMES = frozenset({"env", "file", "none"})
+ALLOWED_SCHEMES = frozenset({"env", "file", "vault", "none"})
 
 
 class SecretRef(BaseModel, frozen=True):
@@ -20,6 +20,7 @@ class SecretRef(BaseModel, frozen=True):
     Supported URIs:
       - ``env://VAR_NAME`` — reads ``os.environ["VAR_NAME"]``
       - ``file://relative/or/abs/path`` — reads secret file under allowed base dir
+      - ``vault://secret_key`` — reads encrypted secret from RAD-SDB ``SecretVault``
       - ``none://`` — no password required (e.g. local SQLite)
     """
 
@@ -34,6 +35,8 @@ class SecretRef(BaseModel, frozen=True):
             raise ValueError(f"Unsupported secret ref scheme '{parsed.scheme}'. Allowed: {allowed}")
         if parsed.scheme == "env" and not parsed.netloc:
             raise ValueError("env:// secret reference must specify an environment variable name.")
+        if parsed.scheme == "vault" and not (parsed.netloc or parsed.path.lstrip("/")):
+            raise ValueError("vault:// secret reference must specify a vault key name.")
         return value
 
 
@@ -44,15 +47,37 @@ class SecretResolver(Protocol):
 
 
 class DefaultSecretResolver:
-    """Resolves ``env://``, ``file://``, and ``none://`` secret references."""
+    """Resolves ``env://``, ``file://``, ``vault://``, and ``none://`` secret references."""
 
-    def __init__(self, allowed_file_dir: str | Path | None = None) -> None:
+    def __init__(
+        self,
+        allowed_file_dir: str | Path | None = None,
+        *,
+        vault: object | None = None,
+    ) -> None:
         self._allowed_file_dir = Path(allowed_file_dir).resolve() if allowed_file_dir else None
+        self._vault = vault
 
     def resolve(self, ref: SecretRef) -> str | None:
         parsed = urlparse(ref.uri)
         if parsed.scheme == "none":
             return None
+        if parsed.scheme == "vault":
+            key = f"{parsed.netloc}{parsed.path}".strip("/")
+            if not key:
+                raise SecretResolutionError("vault:// reference is missing a key name.")
+            if self._vault is None or not hasattr(self._vault, "get_secret"):
+                raise SecretResolutionError(
+                    "vault:// secret references require SecretVault to be configured.",
+                    details={"scheme": "vault", "key": key},
+                )
+            val = self._vault.get_secret(key)
+            if val is None:
+                raise SecretResolutionError(
+                    f"Encrypted vault secret not found: {key}",
+                    details={"scheme": "vault", "key": key},
+                )
+            return str(val)
         if parsed.scheme == "env":
             var_name = parsed.netloc
             if var_name not in os.environ:

@@ -22,11 +22,11 @@ class Settings(BaseSettings):
     log_level: str = Field(default="INFO")
     metadata_db_url: str = Field(
         default="sqlite:///./.udb/metadata.db",
-        description="Legacy separate metadata catalog DB URL (used only when storage_mode='separate').",
+        description="Dedicated local metadata catalog DB URL (used in default storage_mode='separate'; never writes inside customer source DBs).",
     )
     storage_mode: str = Field(
-        default="in_db",
-        description="in_db (co-located _udb_* / udb_meta inside source DB) | separate (legacy).",
+        default="separate",
+        description="separate (default, recommended: RAD-SDB stores all internal metadata locally, never touching source DBs) | in_db (legacy opt-in only).",
     )
     connections_registry_path: str = Field(
         default=".udb/connections.json",

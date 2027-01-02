@@ -12,15 +12,27 @@ from typing import Any
 from sqlalchemy import Engine, delete, func, select, text
 from sqlalchemy.engine import URL
 
-from rad_sdb.core.errors import CrossWorkspaceAccessError
+from rad_sdb.core.db_providers import (
+    get_provider_spec,
+    resolve_engine_family,
+    validate_database_host,
+)
+from rad_sdb.core.errors import CrossWorkspaceAccessError, NotFoundError, ValidationError
 from rad_sdb.core.ids import new_id
 from rad_sdb.core.paths import ensure_rad_home
-from rad_sdb.core.secrets import SecretResolver
-from rad_sdb.metadata.models import CatalogSnapshot, DataSource, ProviderType, Workspace
+from rad_sdb.core.secrets import SecretRef, SecretResolver
+from rad_sdb.metadata.models import CatalogSnapshot, DataSource, Workspace
 from rad_sdb.reference_model.models import MappingCandidate, MappingStatus
 
 from .database import MetadataDatabase
-from .models import ChatSessionRow, ChatTurnRow, SchemaFingerprintRow, SearchIndexRow
+from .models import (
+    ChatSessionRow,
+    ChatTurnRow,
+    MemoryContextRow,
+    MemorySummaryRow,
+    SchemaFingerprintRow,
+    SearchIndexRow,
+)
 from .repositories import (
     SQLDataSourceRepository,
     SQLDiffRepository,
@@ -36,58 +48,205 @@ _STOP = frozenset({"the", "and", "for", "of", "in", "to", "a", "an", "id", "by"}
 
 
 def build_in_db_url(source: DataSource, resolver: SecretResolver, *, pg_schema: str = "udb_meta") -> str | URL:
-    """Build a write-capable URL targeting the source DB for ``_udb_*`` metadata tables ONLY."""
-    if source.provider == ProviderType.SQLITE:
-        path = Path(source.database_name).expanduser().resolve()
-        return f"sqlite:///{path.as_posix()}"
-    password = resolver.resolve(source.secret_ref)
-    if source.provider == ProviderType.MYSQL:
-        return URL.create(
-            drivername="mysql+pymysql",
-            username=source.username,
-            password=password,
-            host=source.host or "127.0.0.1",
-            port=source.port or 3306,
-            database=source.database_name,
-        )
-    if source.provider == ProviderType.POSTGRES:
-        return URL.create(
-            drivername="postgresql+psycopg",
-            username=source.username,
-            password=password,
-            host=source.host or "127.0.0.1",
-            port=source.port or 5432,
-            database=source.database_name,
-            query={"options": f"-csearch_path={pg_schema},public"},
-        )
-    if source.provider == ProviderType.MSSQL:
-        driver = str(source.extra_options.get("odbc_driver") or "ODBC Driver 17 for SQL Server")
-        trust_cert = "yes" if source.extra_options.get("trust_server_certificate") is True else "no"
-        return URL.create(
-            drivername="mssql+pyodbc",
-            username=source.username,
-            password=password,
-            host=source.host or "127.0.0.1",
-            port=source.port or 1433,
-            database=source.database_name,
-            query={"driver": driver, "TrustServerCertificate": trust_cert},
-        )
-    if source.provider in (ProviderType.SNOWFLAKE, ProviderType.DATABRICKS):
-        # Cloud warehouses stay strictly read-only; store their catalog in ~/.rad/catalogs/<source_id>.db
+    """Build a write-capable URL targeting the source DB for ``_udb_*`` metadata tables ONLY.
+
+    Read-only analytical warehouses, experimental dialects, and custom connections use the
+    isolated sidecar catalog ``~/.rad/catalogs/<source_id>.db`` so target DBs remain strictly
+    read-only.
+    """
+    spec = get_provider_spec(source.provider.value)
+    family = resolve_engine_family(source.provider.value, source.extra_options)
+    use_sidecar = (spec is not None and spec.metadata_storage == "sidecar_readonly_catalog") or family not in (
+        "sqlite",
+        "mysql",
+        "postgres",
+        "mssql",
+    )
+    if use_sidecar:
         rad_dir = ensure_rad_home() / "catalogs"
         rad_dir.mkdir(parents=True, exist_ok=True)
         safe_id = re.sub(r"[^A-Za-z0-9_.-]", "_", source.id)
         return f"sqlite:///{(rad_dir / f'{safe_id}.db').as_posix()}"
+
+    if family == "sqlite":
+        path = Path(source.database_name).expanduser().resolve()
+        return f"sqlite:///{path.as_posix()}"
+
+    opts = source.extra_options or {}
+    # Optional dedicated least-privilege writer credential for _udb_* tables ONLY
+    # (keeps business data discovery & AI query execution strictly on the read-only account).
+    storage_user = str(opts.get("storage_username") or "").strip() or source.username
+    storage_sref_raw = str(opts.get("storage_secret_ref") or "").strip()
+    storage_sref = SecretRef(uri=storage_sref_raw) if storage_sref_raw else source.secret_ref
+    password = resolver.resolve(storage_sref)
+    host = validate_database_host(source.host or "127.0.0.1")
+    if family == "mysql":
+        return URL.create(
+            drivername="mysql+pymysql",
+            username=storage_user,
+            password=password,
+            host=host,
+            port=source.port or (spec.default_port if spec else 3306) or 3306,
+            database=source.database_name,
+        )
+    if family == "postgres":
+        q: dict[str, str] = {"options": f"-csearch_path={pg_schema},public"}
+        ssl_mode = str(opts.get("ssl_mode") or (spec.default_ssl_mode if spec else "") or "").strip()
+        if ssl_mode:
+            q["sslmode"] = ssl_mode
+        if opts.get("ssl_ca_path"):
+            q["sslrootcert"] = str(opts["ssl_ca_path"]).strip()
+        return URL.create(
+            drivername="postgresql+psycopg",
+            username=storage_user,
+            password=password,
+            host=host,
+            port=source.port or (spec.default_port if spec else 5432) or 5432,
+            database=source.database_name,
+            query=q,
+        )
+    if family == "mssql":
+        driver = str(opts.get("odbc_driver") or "ODBC Driver 17 for SQL Server")
+        trust_cert = "yes" if opts.get("trust_server_certificate") is True else "no"
+        q_ms: dict[str, str] = {"driver": driver, "TrustServerCertificate": trust_cert}
+        ssl_mode = str(opts.get("ssl_mode") or "").strip().lower()
+        if ssl_mode in ("encrypt", "strict", "require", "required"):
+            q_ms["Encrypt"] = "yes"
+        return URL.create(
+            drivername="mssql+pyodbc",
+            username=storage_user,
+            password=password,
+            host=host,
+            port=source.port or (spec.default_port if spec else 1433) or 1433,
+            database=source.database_name,
+            query=q_ms,
+        )
     raise ValueError(f"Unsupported provider: {source.provider}")
 
 
+def _grant_template_for_family(family: str, db_name: str, username: str, pg_schema: str) -> str:
+    safe_db = db_name or "<database>"
+    safe_user = username or "<rad_storage_user>"
+    if family == "mysql":
+        return (
+            f"GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, INDEX, ALTER "
+            f"ON `{safe_db}`.`_udb_%` TO '{safe_user}'@'localhost'; FLUSH PRIVILEGES;"
+        )
+    if family == "postgres":
+        return (
+            f'CREATE SCHEMA IF NOT EXISTS "{pg_schema}" AUTHORIZATION "{safe_user}"; '
+            f'GRANT USAGE, CREATE ON SCHEMA "{pg_schema}" TO "{safe_user}";'
+        )
+    if family == "mssql":
+        return (
+            f"GRANT CREATE TABLE TO [{safe_user}]; "
+            f"GRANT SELECT, INSERT, UPDATE, DELETE, ALTER ON SCHEMA::[{pg_schema}] TO [{safe_user}];"
+        )
+    return "Ensure the storage account can read/write internal _udb_* tables."
+
+
+def check_storage_permissions(
+    source: DataSource,
+    resolver: SecretResolver,
+    *,
+    pg_schema: str = "udb_meta",
+) -> dict[str, Any]:
+    """Validate whether ``source``'s internal storage account can initialize ``_udb_*`` tables.
+
+    Never touches business tables and never silently falls back to another database.
+    """
+    family = resolve_engine_family(source.provider.value, source.extra_options)
+    opts = source.extra_options or {}
+    storage_user = str(opts.get("storage_username") or source.username or "").strip()
+    location = format_metadata_location(source, pg_schema=pg_schema)
+    grant_sql = _grant_template_for_family(family, source.database_name, storage_user, pg_schema)
+    missing: list[str] = []
+    can_create = False
+    can_read = False
+    can_write = False
+    detail = ""
+    if family == "sqlite":
+        path = Path(source.database_name).expanduser().resolve()
+        parent_writable = path.parent.exists() and path.parent.is_dir()
+        if path.exists():
+            import os
+
+            writable = os.access(path, os.W_OK)
+            can_read = os.access(path, os.R_OK)
+            can_write = writable
+            can_create = writable
+            if not writable:
+                missing.extend(["CREATE", "INSERT", "UPDATE", "DELETE"])
+                detail = f"SQLite file '{path.name}' is read-only."
+        else:
+            can_read = can_write = can_create = parent_writable
+            if not parent_writable:
+                missing.append("FILE_WRITE")
+                detail = f"Directory '{path.parent}' is not writable."
+    else:
+        db_url = build_in_db_url(source, resolver, pg_schema=pg_schema)
+        probe_db = MetadataDatabase(db_url)
+        try:
+            with probe_db.engine.connect() as conn:
+                conn.execute(text("SELECT 1"))
+                can_read = True
+                if family == "mysql":
+                    grants = [str(r[0]) for r in conn.execute(text("SHOW GRANTS FOR CURRENT_USER()")).fetchall()]
+                    joined = " ".join(grants).upper()
+                    has_all = "ALL PRIVILEGES" in joined
+                    can_create = has_all or "CREATE" in joined
+                    can_write = has_all or all(p in joined for p in ("INSERT", "UPDATE", "DELETE"))
+                    if not can_create:
+                        missing.append("CREATE")
+                    if not can_write:
+                        missing.extend(p for p in ("INSERT", "UPDATE", "DELETE") if p not in joined)
+                elif family == "postgres":
+                    can_create = bool(
+                        conn.execute(
+                            text("SELECT has_database_privilege(current_user, current_database(), 'CREATE')")
+                        ).scalar()
+                    )
+                    can_write = can_create
+                    if not can_create:
+                        missing.extend(["CREATE", "USAGE"])
+                else:
+                    can_create = can_write = True
+        except Exception as exc:
+            detail = str(exc)[:300]
+            missing.append("CONNECT")
+        finally:
+            probe_db.dispose()
+
+    ready = can_read and can_create and can_write and not missing
+    return {
+        "ready": ready,
+        "location": location,
+        "family": family,
+        "storage_user": storage_user or None,
+        "uses_dedicated_storage_credential": bool(str(opts.get("storage_username") or "").strip()),
+        "can_read": can_read,
+        "can_create": can_create,
+        "can_write": can_write,
+        "missing_permissions": missing,
+        "grant_sql": grant_sql if not ready else None,
+        "detail": detail or ("" if ready else "Missing required _udb_* internal storage permissions."),
+    }
+
+
 def format_metadata_location(source: DataSource, *, pg_schema: str = "udb_meta") -> str:
-    """Human-readable label describing where metadata tables live inside the source DB."""
-    if source.provider == ProviderType.SQLITE:
+    """Human-readable label describing where metadata tables live."""
+    spec = get_provider_spec(source.provider.value)
+    family = resolve_engine_family(source.provider.value, source.extra_options)
+    if (spec is not None and spec.metadata_storage == "sidecar_readonly_catalog") or family not in (
+        "sqlite",
+        "mysql",
+        "postgres",
+        "mssql",
+    ):
+        return f"~/.rad/catalogs/{source.id}.db (read-only sidecar)"
+    if family == "sqlite":
         return f"{Path(source.database_name).name}:_udb_*"
-    if source.provider in (ProviderType.SNOWFLAKE, ProviderType.DATABRICKS):
-        return f"~/.rad/catalogs/{source.id}.db (read-only warehouse)"
-    if source.provider in (ProviderType.POSTGRES, ProviderType.MSSQL):
+    if family in ("postgres", "mssql"):
         return f"{source.database_name}.{pg_schema}._udb_*"
     return f"{source.database_name}._udb_*"
 
@@ -529,6 +688,605 @@ class SourceCatalogStore:
             sess.execute(delete(ChatSessionRow).where(ChatSessionRow.id.in_(sids)))
             return len(sids)
 
+    # ── Unified Project/User/Session Memory (stored in THIS source DB's _udb_* tables) ──
+
+    def _session_dict(self, r: ChatSessionRow, *, rolling_summary: str = "") -> dict[str, Any]:
+        ext_sid = r.external_session_id or r.id
+        return {
+            "id": r.id,
+            "session_id": ext_sid,
+            "external_session_id": ext_sid,
+            "internal_session_id": r.id,
+            "workspace_id": r.workspace_id,
+            "source_id": r.source_id,
+            "project_id": r.project_id,
+            "external_user_id": r.user_id,
+            "snapshot_id": None,
+            "title": (r.title or "New conversation").strip() or "New conversation",
+            "status": r.status or "active",
+            "rolling_summary": rolling_summary,
+            "message_count": int(r.message_count or 0),
+            "last_message": r.last_message_preview or "",
+            "last_message_at": r.last_message_at.isoformat() if r.last_message_at else None,
+            "created_at": r.created_at.isoformat() if r.created_at else None,
+            "updated_at": r.updated_at.isoformat() if r.updated_at else None,
+        }
+
+    def get_or_create_scoped_session(
+        self,
+        workspace_id: str,
+        *,
+        project_id: str,
+        user_id: str,
+        external_session_id: str,
+        title: str | None = None,
+        created_at: datetime | None = None,
+        updated_at: datetime | None = None,
+    ) -> dict[str, Any]:
+        ext_user = (user_id or "_shared").strip()[:128] or "_shared"
+        ext_sid = (external_session_id or "").strip()[:128] or new_id("ses")
+        clean_title = (title or "").strip()[:200]
+        now = datetime.now(UTC)
+        with self.db.session() as sess:
+            row = sess.scalar(
+                select(ChatSessionRow).where(
+                    ChatSessionRow.workspace_id == workspace_id,
+                    ChatSessionRow.source_id == self.source_id,
+                    ChatSessionRow.project_id == project_id,
+                    ChatSessionRow.user_id == ext_user,
+                    ChatSessionRow.external_session_id == ext_sid,
+                )
+            )
+            if row is None:
+                c_at = created_at or now
+                u_at = updated_at or c_at
+                row = ChatSessionRow(
+                    id=new_id("cses"),
+                    workspace_id=workspace_id,
+                    source_id=self.source_id,
+                    project_id=project_id,
+                    user_id=ext_user,
+                    external_session_id=ext_sid,
+                    title=clean_title or "New conversation",
+                    status="active",
+                    message_count=0,
+                    last_message_preview="",
+                    created_at=c_at,
+                    updated_at=u_at,
+                )
+                sess.add(row)
+                sess.flush()
+            elif clean_title and (not row.title or row.title in ("New conversation", "New Chat")):
+                row.title = clean_title
+                sess.flush()
+            sum_row = sess.scalar(
+                select(MemorySummaryRow)
+                .where(MemorySummaryRow.session_id == row.id)
+                .order_by(MemorySummaryRow.updated_at.desc())
+                .limit(1)
+            )
+            return self._session_dict(row, rolling_summary=sum_row.summary if sum_row else "")
+
+    def find_scoped_session(
+        self,
+        workspace_id: str,
+        *,
+        project_id: str,
+        user_id: str,
+        external_session_id: str,
+    ) -> dict[str, Any] | None:
+        ext_user = (user_id or "_shared").strip()[:128] or "_shared"
+        with self.db.session() as sess:
+            row = sess.scalar(
+                select(ChatSessionRow).where(
+                    ChatSessionRow.workspace_id == workspace_id,
+                    ChatSessionRow.source_id == self.source_id,
+                    ChatSessionRow.project_id == project_id,
+                    ChatSessionRow.user_id == ext_user,
+                    ChatSessionRow.external_session_id == external_session_id,
+                )
+            )
+            if row is None:
+                return None
+            sum_row = sess.scalar(
+                select(MemorySummaryRow)
+                .where(MemorySummaryRow.session_id == row.id)
+                .order_by(MemorySummaryRow.updated_at.desc())
+                .limit(1)
+            )
+            return self._session_dict(row, rolling_summary=sum_row.summary if sum_row else "")
+
+    def list_scoped_sessions(
+        self,
+        workspace_id: str,
+        *,
+        project_id: str,
+        user_id: str,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> tuple[list[dict[str, Any]], int]:
+        ext_user = (user_id or "_shared").strip()[:128] or "_shared"
+        capped = max(1, min(int(limit), 200))
+        off = max(0, int(offset))
+        with self.db.session() as sess:
+            flt = (
+                ChatSessionRow.workspace_id == workspace_id,
+                ChatSessionRow.source_id == self.source_id,
+                ChatSessionRow.project_id == project_id,
+                ChatSessionRow.user_id == ext_user,
+            )
+            total = int(sess.scalar(select(func.count()).select_from(ChatSessionRow).where(*flt)) or 0)
+            rows = list(
+                sess.scalars(
+                    select(ChatSessionRow)
+                    .where(*flt)
+                    .order_by(ChatSessionRow.updated_at.desc(), ChatSessionRow.id.desc())
+                    .offset(off)
+                    .limit(capped)
+                )
+            )
+            return [self._session_dict(r) for r in rows], total
+
+    def list_all_project_sessions(
+        self,
+        workspace_id: str,
+        *,
+        project_id: str,
+        limit: int = 50,
+    ) -> list[dict[str, Any]]:
+        capped = max(1, min(int(limit), 200))
+        with self.db.session() as sess:
+            rows = list(
+                sess.scalars(
+                    select(ChatSessionRow)
+                    .where(
+                        ChatSessionRow.workspace_id == workspace_id,
+                        ChatSessionRow.source_id == self.source_id,
+                        ChatSessionRow.project_id == project_id,
+                    )
+                    .order_by(ChatSessionRow.updated_at.desc(), ChatSessionRow.id.desc())
+                    .limit(capped)
+                )
+            )
+            return [self._session_dict(r) for r in rows]
+
+    def _turn_rows_to_messages(self, turns: list[ChatTurnRow]) -> list[dict[str, Any]]:
+        out: list[dict[str, Any]] = []
+        for t in turns:
+            ts = t.created_at.isoformat() if t.created_at else None
+            if t.question:
+                out.append(
+                    {
+                        "id": f"{t.id}_u",
+                        "role": "user",
+                        "content": t.question,
+                        "created_at": ts,
+                        "snapshot_id": t.snapshot_id or None,
+                    }
+                )
+            a_text = (t.assistant_content or t.response_summary or "").strip()
+            if a_text:
+                out.append(
+                    {
+                        "id": t.id,
+                        "role": "assistant",
+                        "content": a_text,
+                        "summary": t.response_summary or None,
+                        "sql": t.sql or None,
+                        "referenced_tables": list(t.referenced_tables_json or []),
+                        "table_meta": t.table_meta_json,
+                        "structured_output": dict(t.structured_json or {}) or None,
+                        "trace": t.trace_json,
+                        "snapshot_id": t.snapshot_id or None,
+                        "created_at": ts,
+                    }
+                )
+        return out
+
+    def get_scoped_messages(
+        self,
+        workspace_id: str,
+        *,
+        project_id: str,
+        user_id: str,
+        external_session_id: str,
+        limit: int = 200,
+        offset: int = 0,
+    ) -> tuple[dict[str, Any] | None, list[dict[str, Any]], int]:
+        ext_user = (user_id or "_shared").strip()[:128] or "_shared"
+        with self.db.session() as sess:
+            srow = sess.scalar(
+                select(ChatSessionRow).where(
+                    ChatSessionRow.workspace_id == workspace_id,
+                    ChatSessionRow.source_id == self.source_id,
+                    ChatSessionRow.project_id == project_id,
+                    ChatSessionRow.user_id == ext_user,
+                    ChatSessionRow.external_session_id == external_session_id,
+                )
+            )
+            if srow is None:
+                return None, [], 0
+            turns = list(
+                sess.scalars(
+                    select(ChatTurnRow)
+                    .where(ChatTurnRow.session_id == srow.id)
+                    .order_by(ChatTurnRow.seq, ChatTurnRow.created_at, ChatTurnRow.id)
+                )
+            )
+            msgs = self._turn_rows_to_messages(turns)
+            total = len(msgs)
+            sliced = msgs[max(0, int(offset)) : max(0, int(offset)) + max(1, min(int(limit), 500))]
+            return self._session_dict(srow), sliced, total
+
+    def get_scoped_recent_messages(self, internal_session_id: str, *, limit: int = 24) -> list[dict[str, Any]]:
+        with self.db.session() as sess:
+            turns = list(
+                sess.scalars(
+                    select(ChatTurnRow)
+                    .where(ChatTurnRow.session_id == internal_session_id)
+                    .order_by(ChatTurnRow.seq.desc(), ChatTurnRow.created_at.desc())
+                    .limit(max(1, min(int(limit), 100)))
+                )
+            )
+            turns.reverse()
+            return self._turn_rows_to_messages(turns)
+
+    def find_scoped_by_idempotency_key(
+        self, internal_session_id: str, idempotency_key: str
+    ) -> tuple[dict[str, Any], dict[str, Any]] | None:
+        clean_k = (idempotency_key or "").strip()[:120]
+        if not clean_k:
+            return None
+        with self.db.session() as sess:
+            t = sess.scalar(
+                select(ChatTurnRow).where(
+                    ChatTurnRow.session_id == internal_session_id,
+                    ChatTurnRow.idempotency_key == clean_k,
+                )
+            )
+            if t is None:
+                return None
+            msgs = self._turn_rows_to_messages([t])
+            if len(msgs) == 2:
+                return msgs[0], msgs[1]
+            return None
+
+    def save_scoped_exchange(
+        self,
+        internal_session_id: str,
+        *,
+        user_content: str,
+        assistant_content: str,
+        idempotency_key: str | None = None,
+        sql_text: str | None = None,
+        referenced_tables: list[str] | None = None,
+        summary_text: str | None = None,
+        table_meta: dict[str, Any] | None = None,
+        structured_output: dict[str, Any] | None = None,
+        trace: dict[str, Any] | None = None,
+        snapshot_id: str = "",
+        provider_used: str = "builtin",
+        model_used: str = "",
+        duration_ms: float = 0.0,
+        prior_legacy_messages: list[dict[str, str]] | None = None,
+        rolling_window: int = 6,
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        """Persist one exchange into ``_udb_chat_turns``, ``_udb_memory_summaries``, and ``_udb_memory_context``."""
+        clean_idemp = (idempotency_key or "").strip()[:120] or None
+        now = datetime.now(UTC)
+        with self.db.session() as sess:
+            srow = sess.get(ChatSessionRow, internal_session_id)
+            if srow is None:
+                raise NotFoundError("Session not found in connected source database.")
+            if clean_idemp:
+                existing = sess.scalar(
+                    select(ChatTurnRow).where(
+                        ChatTurnRow.session_id == internal_session_id,
+                        ChatTurnRow.idempotency_key == clean_idemp,
+                    )
+                )
+                if existing is not None:
+                    pair = self._turn_rows_to_messages([existing])
+                    return pair[0], pair[1]
+
+            cur_seq = int(
+                sess.scalar(
+                    select(func.max(ChatTurnRow.seq)).where(ChatTurnRow.session_id == internal_session_id)
+                )
+                or 0
+            )
+            # Legacy compatibility: only seed caller-supplied history when session is brand-new/empty
+            if cur_seq == 0 and prior_legacy_messages:
+                idx_p = 0
+                while idx_p < len(prior_legacy_messages):
+                    pm = prior_legacy_messages[idx_p]
+                    role_p = str(pm.get("role") or "").lower()
+                    body_p = str(pm.get("content") or "").strip()
+                    if not body_p or role_p not in ("user", "assistant"):
+                        idx_p += 1
+                        continue
+                    q_p = body_p if role_p == "user" else ""
+                    a_p = body_p if role_p == "assistant" else ""
+                    if (
+                        role_p == "user"
+                        and idx_p + 1 < len(prior_legacy_messages)
+                        and str(prior_legacy_messages[idx_p + 1].get("role") or "").lower() == "assistant"
+                    ):
+                        a_p = str(prior_legacy_messages[idx_p + 1].get("content") or "").strip()
+                        idx_p += 2
+                    else:
+                        idx_p += 1
+                    cur_seq += 1
+                    sess.add(
+                        ChatTurnRow(
+                            id=new_id("turn"),
+                            session_id=srow.id,
+                            workspace_id=srow.workspace_id,
+                            source_id=self.source_id,
+                            project_id=srow.project_id,
+                            user_id=srow.user_id,
+                            external_session_id=srow.external_session_id,
+                            seq=cur_seq,
+                            question=q_p,
+                            normalized_question=q_p,
+                            response_summary=a_p,
+                            assistant_content=a_p,
+                            created_at=now,
+                        )
+                    )
+            next_seq = cur_seq + 1
+            turn_row = ChatTurnRow(
+                id=new_id("turn"),
+                session_id=srow.id,
+                workspace_id=srow.workspace_id,
+                source_id=self.source_id,
+                project_id=srow.project_id,
+                user_id=srow.user_id,
+                external_session_id=srow.external_session_id,
+                seq=next_seq,
+                idempotency_key=clean_idemp,
+                question=user_content,
+                normalized_question=user_content,
+                sql=sql_text or "",
+                referenced_tables_json=list(referenced_tables or []),
+                response_summary=summary_text or assistant_content[:2000],
+                assistant_content=assistant_content,
+                structured_json=dict(structured_output or {}),
+                table_meta_json=table_meta,
+                trace_json=trace,
+                provider_used=provider_used,
+                model_used=model_used,
+                snapshot_id=snapshot_id or "",
+                duration_ms=float(duration_ms or 0.0),
+                created_at=now,
+            )
+            sess.add(turn_row)
+            srow.message_count = next_seq * 2
+            srow.last_message_preview = assistant_content.replace("\n", " ").strip()[:500]
+            srow.last_message_at = now
+            srow.updated_at = now
+            if not srow.title or srow.title in ("New conversation", "New Chat"):
+                srow.title = " ".join(user_content.replace("\n", " ").split())[:60] or "New conversation"
+
+            # Maintain rolling summary inside _udb_memory_summaries for long conversations
+            if next_seq > rolling_window:
+                older = list(
+                    sess.scalars(
+                        select(ChatTurnRow)
+                        .where(ChatTurnRow.session_id == srow.id, ChatTurnRow.seq <= next_seq - rolling_window)
+                        .order_by(ChatTurnRow.seq)
+                    )
+                )
+                bullets = [
+                    f"U: {' '.join(ot.question.split())[:80]} | A: {' '.join((ot.response_summary or ot.assistant_content).split())[:80]}"
+                    for ot in older[-10:]
+                ]
+                sum_text = " ; ".join(bullets)[:1500]
+                existing_sum = sess.scalar(
+                    select(MemorySummaryRow).where(MemorySummaryRow.session_id == srow.id).limit(1)
+                )
+                if existing_sum is None:
+                    sess.add(
+                        MemorySummaryRow(
+                            id=new_id("msum"),
+                            session_id=srow.id,
+                            workspace_id=srow.workspace_id,
+                            source_id=self.source_id,
+                            project_id=srow.project_id,
+                            user_id=srow.user_id,
+                            summary=sum_text,
+                            covered_from_seq=1,
+                            covered_to_seq=next_seq - rolling_window,
+                            updated_at=now,
+                        )
+                    )
+                else:
+                    existing_sum.summary = sum_text
+                    existing_sum.covered_to_seq = next_seq - rolling_window
+                    existing_sum.updated_at = now
+
+            # Persist context snapshot inside _udb_memory_context
+            ctx_payload = {
+                "last_tables": list(referenced_tables or [])[:10],
+                "last_snapshot_id": snapshot_id or "",
+                "last_seq": next_seq,
+            }
+            existing_ctx = sess.scalar(
+                select(MemoryContextRow).where(
+                    MemoryContextRow.session_id == srow.id,
+                    MemoryContextRow.context_key == "session_state",
+                )
+            )
+            if existing_ctx is None:
+                sess.add(
+                    MemoryContextRow(
+                        id=new_id("mctx"),
+                        session_id=srow.id,
+                        workspace_id=srow.workspace_id,
+                        source_id=self.source_id,
+                        project_id=srow.project_id,
+                        user_id=srow.user_id,
+                        context_key="session_state",
+                        context_value_json=ctx_payload,
+                        snapshot_id=snapshot_id or "",
+                        updated_at=now,
+                    )
+                )
+            else:
+                existing_ctx.context_value_json = ctx_payload
+                existing_ctx.snapshot_id = snapshot_id or ""
+                existing_ctx.updated_at = now
+
+            sess.flush()
+            pair = self._turn_rows_to_messages([turn_row])
+            return pair[0], pair[1]
+
+    def rename_scoped_session(
+        self,
+        workspace_id: str,
+        *,
+        project_id: str,
+        user_id: str,
+        external_session_id: str,
+        title: str,
+    ) -> dict[str, Any] | None:
+        ext_user = (user_id or "_shared").strip()[:128] or "_shared"
+        clean_title = (title or "").strip()[:200]
+        if not clean_title:
+            raise ValidationError("Session title must not be empty.")
+        with self.db.session() as sess:
+            row = sess.scalar(
+                select(ChatSessionRow).where(
+                    ChatSessionRow.workspace_id == workspace_id,
+                    ChatSessionRow.source_id == self.source_id,
+                    ChatSessionRow.project_id == project_id,
+                    ChatSessionRow.user_id == ext_user,
+                    ChatSessionRow.external_session_id == external_session_id,
+                )
+            )
+            if row is None:
+                return None
+            row.title = clean_title
+            row.updated_at = datetime.now(UTC)
+            sess.flush()
+            return self._session_dict(row)
+
+    def delete_scoped_session(
+        self,
+        workspace_id: str,
+        *,
+        project_id: str,
+        user_id: str,
+        external_session_id: str,
+    ) -> str | None:
+        ext_user = (user_id or "_shared").strip()[:128] or "_shared"
+        with self.db.session() as sess:
+            row = sess.scalar(
+                select(ChatSessionRow).where(
+                    ChatSessionRow.workspace_id == workspace_id,
+                    ChatSessionRow.source_id == self.source_id,
+                    ChatSessionRow.project_id == project_id,
+                    ChatSessionRow.user_id == ext_user,
+                    ChatSessionRow.external_session_id == external_session_id,
+                )
+            )
+            if row is None:
+                return None
+            internal_id = row.id
+            sess.execute(delete(MemorySummaryRow).where(MemorySummaryRow.session_id == internal_id))
+            sess.execute(delete(MemoryContextRow).where(MemoryContextRow.session_id == internal_id))
+            sess.execute(delete(ChatTurnRow).where(ChatTurnRow.session_id == internal_id))
+            sess.delete(row)
+            return internal_id
+
+    def import_scoped_messages_idempotent(
+        self,
+        internal_session_id: str,
+        messages: list[dict[str, Any]],
+    ) -> tuple[int, int]:
+        """Import paired user/assistant messages idempotently into ``_udb_chat_turns``."""
+        imported = 0
+        skipped = 0
+        with self.db.session() as sess:
+            srow = sess.get(ChatSessionRow, internal_session_id)
+            if srow is None:
+                raise NotFoundError("Session not found.")
+            cur_seq = int(
+                sess.scalar(
+                    select(func.max(ChatTurnRow.seq)).where(ChatTurnRow.session_id == internal_session_id)
+                )
+                or 0
+            )
+            # Pair consecutive (user, assistant) entries into turns
+            idx = 0
+            last_text = srow.last_message_preview or ""
+            last_dt = srow.updated_at or datetime.now(UTC)
+            while idx < len(messages):
+                m = messages[idx]
+                role = str(m.get("role") or "").lower()
+                content = str(m.get("content") or "").strip()
+                ext_id = str(m.get("external_id") or m.get("id") or f"{idx}").strip()[:100]
+                if not content or role not in ("user", "assistant"):
+                    skipped += 1
+                    idx += 1
+                    continue
+                q_text = content if role == "user" else ""
+                a_text = content if role == "assistant" else ""
+                if role == "user" and idx + 1 < len(messages) and str(messages[idx + 1].get("role") or "").lower() == "assistant":
+                    a_text = str(messages[idx + 1].get("content") or "").strip()
+                    idx += 2
+                    pair_count = 2
+                else:
+                    idx += 1
+                    pair_count = 1
+                idemp = f"mig:{ext_id}"
+                exists = sess.scalar(
+                    select(ChatTurnRow.id).where(
+                        ChatTurnRow.session_id == internal_session_id,
+                        ChatTurnRow.idempotency_key == idemp,
+                    )
+                )
+                if exists is not None:
+                    skipped += pair_count
+                    continue
+                raw_ts = m.get("created_at")
+                msg_dt = datetime.now(UTC)
+                if isinstance(raw_ts, str) and raw_ts.strip():
+                    try:
+                        parsed = datetime.fromisoformat(raw_ts.strip().replace("Z", "+00:00"))
+                        msg_dt = parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
+                    except ValueError:
+                        msg_dt = datetime.now(UTC)
+                cur_seq += 1
+                sess.add(
+                    ChatTurnRow(
+                        id=new_id("turn"),
+                        session_id=srow.id,
+                        workspace_id=srow.workspace_id,
+                        source_id=self.source_id,
+                        project_id=srow.project_id,
+                        user_id=srow.user_id,
+                        external_session_id=srow.external_session_id,
+                        seq=cur_seq,
+                        idempotency_key=idemp,
+                        question=q_text,
+                        normalized_question=q_text,
+                        response_summary=a_text,
+                        assistant_content=a_text,
+                        created_at=msg_dt,
+                    )
+                )
+                imported += pair_count
+                last_text = (a_text or q_text).replace("\n", " ").strip()[:500]
+                last_dt = msg_dt
+            if imported > 0:
+                srow.message_count = int(srow.message_count or 0) + imported
+                srow.last_message_preview = last_text
+                srow.last_message_at = last_dt
+                srow.updated_at = last_dt
+                sess.flush()
+        return imported, skipped
+
 
 class InDBCatalogManager:
     """Manages cached per-source ``SourceCatalogStore`` connections into connected DBs."""
@@ -537,13 +1295,12 @@ class InDBCatalogManager:
         if not re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", pg_schema):
             raise ValueError(f"Invalid metadata schema identifier: {pg_schema!r}")
         self._resolver = resolver
-        if not re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", pg_schema):
-            raise ValueError(f"Invalid metadata schema identifier: {pg_schema!r}")
         self._pg_schema = pg_schema
-        self._stores: dict[str, tuple[tuple[str, str | None, int | None, str, str | None, str], SourceCatalogStore]] = {}
+        self._stores: dict[str, tuple[tuple[str, str | None, int | None, str, str | None, str, str, str], SourceCatalogStore]] = {}
         self._lock = threading.Lock()
 
-    def _signature(self, source: DataSource) -> tuple[str, str | None, int | None, str, str | None, str]:
+    def _signature(self, source: DataSource) -> tuple[str, str | None, int | None, str, str | None, str, str, str]:
+        opts = source.extra_options or {}
         return (
             source.provider.value,
             source.host,
@@ -551,6 +1308,8 @@ class InDBCatalogManager:
             source.database_name,
             source.username,
             source.secret_ref.uri,
+            str(opts.get("storage_username") or ""),
+            str(opts.get("storage_secret_ref") or ""),
         )
 
     def _ensure_dedicated_schema(self, engine: Engine) -> None:
@@ -579,8 +1338,23 @@ class InDBCatalogManager:
                 self._stores.pop(source.id, None)
             db_url = build_in_db_url(source, self._resolver, pg_schema=self._pg_schema)
             meta_db = MetadataDatabase(db_url)
-            self._ensure_dedicated_schema(meta_db.engine)
-            meta_db.create_schema()
+            try:
+                self._ensure_dedicated_schema(meta_db.engine)
+                meta_db.create_schema()
+            except Exception as exc:
+                meta_db.dispose()
+                family = resolve_engine_family(source.provider.value, source.extra_options)
+                opts = source.extra_options or {}
+                storage_user = str(opts.get("storage_username") or source.username or "").strip()
+                grant_hint = _grant_template_for_family(
+                    family, source.database_name, storage_user, self._pg_schema
+                )
+                raise ValidationError(
+                    f"Cannot initialize internal _udb_* metadata & memory tables in '{source.database_name}'. "
+                    f"No fallback database was used. Missing permissions or DDL error: {str(exc)[:260]} "
+                    f"Grant template: {grant_hint}",
+                    details={"source_id": source.id, "location": format_metadata_location(source, pg_schema=self._pg_schema)},
+                ) from exc
             store = SourceCatalogStore(
                 source_id=source.id,
                 db=meta_db,

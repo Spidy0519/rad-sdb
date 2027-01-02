@@ -13,15 +13,29 @@ from rad_sdb.reference_model.models import ReviewAction
 class CreateSourceRequest(BaseModel):
     name: str = Field(min_length=1, max_length=200)
     provider: ProviderType
-    database_name: str = Field(min_length=1, max_length=512)
+    database_name: str = Field(default="", max_length=512)
     host: str | None = None
     port: int | None = Field(default=None, ge=1, le=65535)
     username: str | None = None
+    password: str | None = Field(default=None, repr=False)
+    connection_url: str | None = Field(default=None, repr=False)
     secret_ref_uri: str = Field(default="none://")
     include_schemas: list[str] = Field(default_factory=list)
     exclude_schemas: list[str] = Field(default_factory=list)
     extra_options: dict[str, Any] = Field(default_factory=dict)
     schedule_interval_minutes: int | None = Field(default=None, ge=1)
+
+
+class TestSourceConfigRequest(BaseModel):
+    provider: ProviderType
+    database_name: str = Field(default="", max_length=512)
+    host: str | None = None
+    port: int | None = Field(default=None, ge=1, le=65535)
+    username: str | None = None
+    password: str | None = Field(default=None, repr=False)
+    connection_url: str | None = Field(default=None, repr=False)
+    secret_ref_uri: str = Field(default="none://")
+    extra_options: dict[str, Any] = Field(default_factory=dict)
 
 
 class TriggerScanRequest(BaseModel):

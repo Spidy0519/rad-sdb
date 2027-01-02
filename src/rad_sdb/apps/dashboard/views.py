@@ -68,7 +68,7 @@ def _render_error(request: HttpRequest, exc: Exception) -> HttpResponse:
             "error_message": str(exc),
             "nav_active": "",
             "breadcrumb": "Error",
-            "nav_providers": ["sqlite", "mysql", "postgres"],
+            "nav_providers": ["mysql", "mariadb", "mongodb", "mssql", "snowflake", "databricks", "custom"],
             "nav_sources": [],
             "nav_active_source": None,
             "nav_active_snapshot_id": None,
@@ -78,14 +78,30 @@ def _render_error(request: HttpRequest, exc: Exception) -> HttpResponse:
     )
 
 
+def _load_provider_catalog(client: UDBClient) -> list[dict[str, Any]]:
+    try:
+        items = client.list_providers_catalog()
+        if items:
+            return items
+    except Exception:
+        pass
+    from rad_sdb.core.db_providers import provider_catalog_payload
+
+    return provider_catalog_payload()
+
+
 def home(request: HttpRequest) -> HttpResponse:
     try:
         with _client() as c:
             ctx = _shell_context(c, active_nav="databases", breadcrumb="Databases")
+            catalog = _load_provider_catalog(c)
             ctx["sources"] = ctx["nav_sources"]
             ctx["providers"] = ctx["nav_providers"]
+            ctx["provider_catalog"] = catalog
+            ctx["provider_catalog_map"] = {p["id"]: p for p in catalog}
             ctx["initial_tab"] = request.GET.get("tab", "store")
             ctx["msg"] = request.GET.get("msg")
+            ctx["err"] = request.GET.get("err")
         return render(request, "dashboard/home.html", ctx)
     except Exception as exc:
         return _render_error(request, exc)
@@ -96,51 +112,107 @@ def connections_wizard(request: HttpRequest) -> HttpResponse:
     try:
         with _client() as c:
             ctx = _shell_context(c, active_nav="databases", breadcrumb="Database Connections")
+            catalog = _load_provider_catalog(c)
             ctx["sources"] = ctx["nav_sources"]
             ctx["providers"] = ctx["nav_providers"]
+            ctx["provider_catalog"] = catalog
+            ctx["provider_catalog_map"] = {p["id"]: p for p in catalog}
             ctx["initial_tab"] = "connection"
             ctx["msg"] = request.GET.get("msg")
+            ctx["err"] = request.GET.get("err")
         return render(request, "dashboard/home.html", ctx)
     except Exception as exc:
         return _render_error(request, exc)
+
+
+def _extract_source_payload(post: Any) -> dict[str, Any]:
+    provider = str(post.get("provider") or "").strip().lower()
+    extra_options: dict[str, Any] = {}
+    for k in ("dialect", "ssl_mode", "ssl_ca_path", "auth_source", "account", "warehouse", "role", "auth_mode", "private_key_path", "http_path", "catalog", "odbc_driver"):
+        v = str(post.get(k) or "").strip()
+        if v:
+            extra_options[k] = v
+    raw_sample = str(post.get("sample_size") or "").strip()
+    if raw_sample:
+        extra_options["sample_size"] = max(1, min(int(raw_sample), 1000))
+    if post.get("trust_server_certificate") == "1":
+        extra_options["trust_server_certificate"] = True
+    raw_timeout = str(post.get("connect_timeout") or "").strip()
+    if raw_timeout:
+        extra_options["connect_timeout"] = max(1, min(int(raw_timeout), 60))
+    raw_extra = str(post.get("extra_params_json") or "").strip()
+    if raw_extra:
+        parsed_extra = json.loads(raw_extra)
+        if isinstance(parsed_extra, dict):
+            extra_options["query_params"] = parsed_extra
+
+    include_schemas = [s.strip() for s in post.getlist("include_schemas") if s.strip()] if hasattr(post, "getlist") else []
+    raw_schema = str(post.get("schema_name") or "").strip()
+    if raw_schema and raw_schema not in include_schemas:
+        include_schemas.append(raw_schema)
+
+    conn_url = str(post.get("connection_url") or "").strip() or None
+    raw_pw = str(post.get("password") or "")
+    port_raw = str(post.get("port") or "").strip()
+    return {
+        "name": str(post.get("name") or "").strip(),
+        "provider": provider,
+        "database_name": str(post.get("database_name") or "").strip(),
+        "host": str(post.get("host") or "").strip() or None,
+        "port": int(port_raw) if port_raw else None,
+        "username": str(post.get("username") or "").strip() or None,
+        "password": raw_pw if raw_pw else None,
+        "connection_url": conn_url,
+        "secret_ref_uri": str(post.get("secret_ref_uri") or "none://").strip() or "none://",
+        "include_schemas": include_schemas,
+        "extra_options": extra_options,
+    }
+
+
+def source_test_config_api(request: HttpRequest) -> JsonResponse:
+    """AJAX proxy testing an unsaved connection config (URL or manual) & discovering schemas."""
+    if request.method != "POST":
+        return JsonResponse({"ok": False, "message": "POST required"}, status=405)
+    try:
+        body = json.loads(request.body.decode("utf-8") or "{}")
+        extra = dict(body.get("extra_options") or {})
+        raw_params = str(body.get("extra_params_json") or "").strip()
+        if raw_params:
+            parsed_params = json.loads(raw_params)
+            if isinstance(parsed_params, dict):
+                extra["query_params"] = parsed_params
+        payload: dict[str, Any] = {
+            "provider": str(body.get("provider") or "mysql").strip().lower(),
+            "database_name": str(body.get("database_name") or "").strip(),
+            "host": str(body.get("host") or "").strip() or None,
+            "port": int(body["port"]) if str(body.get("port") or "").strip() else None,
+            "username": str(body.get("username") or "").strip() or None,
+            "password": str(body.get("password") or "") or None,
+            "connection_url": str(body.get("connection_url") or "").strip() or None,
+            "secret_ref_uri": str(body.get("secret_ref_uri") or "none://").strip() or "none://",
+            "extra_options": extra,
+        }
+        with _client() as c:
+            res = c.test_source_config(payload)
+        return JsonResponse(res)
+    except ValueError as exc:
+        return JsonResponse({"ok": False, "message": f"Invalid input: {exc}", "schemas": []}, status=400)
+    except UDBAPIError as exc:
+        return JsonResponse({"ok": False, "message": exc.message, "schemas": []}, status=exc.status_code)
+    except Exception as exc:
+        return JsonResponse({"ok": False, "message": str(exc), "schemas": []}, status=500)
 
 
 def source_create(request: HttpRequest) -> HttpResponse:
     if request.method != "POST":
         return redirect("home")
     try:
-        provider = request.POST["provider"].strip()
-        extra_options: dict[str, Any] = {}
-        if provider == "snowflake":
-            for k in ("account", "warehouse", "role", "auth_mode", "private_key_path"):
-                v = request.POST.get(k, "").strip()
-                if v:
-                    extra_options[k] = v
-        elif provider == "databricks":
-            for k in ("http_path", "catalog", "auth_mode"):
-                v = request.POST.get(k, "").strip()
-                if v:
-                    extra_options[k] = v
-        elif provider == "mssql":
-            odbc = request.POST.get("odbc_driver", "").strip()
-            if odbc:
-                extra_options["odbc_driver"] = odbc
-
-        payload: dict[str, Any] = {
-            "name": request.POST["name"].strip(),
-            "provider": provider,
-            "database_name": request.POST["database_name"].strip(),
-            "host": request.POST.get("host", "").strip() or None,
-            "port": int(request.POST["port"]) if request.POST.get("port", "").strip() else None,
-            "username": request.POST.get("username", "").strip() or None,
-            "secret_ref_uri": request.POST.get("secret_ref_uri", "none://").strip() or "none://",
-            "extra_options": extra_options,
-        }
+        payload = _extract_source_payload(request.POST)
         with _client() as c:
             src = c.create_source(payload)
         return redirect("source_detail", source_id=src["id"])
     except (UDBAPIError, KeyError, ValueError) as exc:
-        return _render_error(request, exc)
+        return redirect(f"/connections/?err={quote_plus(str(exc))}")
 
 
 def source_delete(request: HttpRequest, source_id: str) -> HttpResponse:
@@ -213,6 +285,22 @@ def source_scan(request: HttpRequest, source_id: str) -> HttpResponse:
         return _redirect_with_msg(f"/sources/{source_id}/", msg)
     except Exception as exc:
         return _render_error(request, exc)
+
+
+def source_sync(request: HttpRequest, source_id: str) -> HttpResponse:
+    if request.method != "POST":
+        return redirect("source_detail", source_id=source_id)
+    next_path = str(request.POST.get("next") or "").strip()
+    if not next_path.startswith("/") or next_path.startswith("//"):
+        next_path = f"/sources/{source_id}/"
+    try:
+        force = request.POST.get("force") == "1"
+        with _client() as c:
+            res = c.sync_source(source_id, force=force)
+        msg = str(res.get("message") or "Metadata sync complete.")
+        return _redirect_with_msg(next_path, msg)
+    except Exception as exc:
+        return _redirect_with_msg(next_path, f"Sync failed: {exc}")
 
 
 def snapshot_activate(request: HttpRequest, source_id: str, snapshot_id: str) -> HttpResponse:
@@ -861,3 +949,189 @@ def mcp_call_api(request: HttpRequest) -> JsonResponse:
         return JsonResponse({"ok": False, "error": exc.message}, status=exc.status_code)
     except Exception as exc:
         return JsonResponse({"ok": False, "error": str(exc)}, status=500)
+
+
+_DOCS_ALLOWLIST: tuple[dict[str, Any], ...] = (
+    {"key": "unified-storage", "label": "Unified Source DB Storage", "filename": "UNIFIED_SOURCE_DATABASE_STORAGE.md", "is_new": True},
+    {"key": "centralized-memory", "label": "Centralized Chat Memory", "filename": "CENTRALIZED_CHAT_MEMORY.md", "is_new": True},
+    {"key": "external-readme", "label": "External App Quickstart", "filename": "README.md", "is_new": True},
+    {"key": "external-architecture", "label": "External App Architecture", "filename": "ARCHITECTURE copy.md", "is_new": True},
+    {"key": "external-ui", "label": "External App UI Spec", "filename": "UI.md", "is_new": True},
+    {"key": "database-connections", "label": "Database Connections Guide", "filename": "database-connections.md", "is_new": True},
+    {"key": "architecture", "label": "Architecture Overview", "filename": "architecture.md", "is_new": False},
+    {"key": "getting-started", "label": "Getting Started", "filename": "getting-started.md", "is_new": False},
+    {"key": "deployment", "label": "Deployment Guide", "filename": "deployment.md", "is_new": False},
+)
+
+_NEW_FEATURES_CATALOG: tuple[dict[str, str], ...] = (
+    {
+        "title": "Unified Source Database Storage",
+        "endpoint": "UDB_STORAGE_MODE=in_db · POST /api/v1/sources/{id}/storage-check",
+        "summary": "Stores _udb_* metadata, _udb_chat_sessions, _udb_chat_turns, _udb_memory_summaries, and _udb_memory_context inside the same connected database. Supports dedicated storage_username / storage_secret_ref credentials with zero silent fallback.",
+        "href": "/docs/?doc=unified-storage",
+        "action": "Read Guide",
+    },
+    {
+        "title": "Centralized Chat Memory & Session APIs",
+        "endpoint": "POST/GET/PATCH/DELETE /v1/sessions · /v1/sessions/{id}/messages",
+        "summary": "Authoritative server-side memory isolated by (project, user, session), supporting follow-up context (including Ollama), idempotency keys, streaming persistence, legacy full-array compatibility, and admin transcript viewer in Requests & Audit.",
+        "href": "/docs/?doc=centralized-memory",
+        "action": "Read Guide",
+    },
+    {
+        "title": "Access Policy Output Visibility Rules",
+        "endpoint": "PATCH /api/v1/projects/{id} · Projects → Access Policy",
+        "summary": "5 independent switches (Response, SQL, Tables, Structure, Trace) strictly enforced on POST /v1/chat/completions (non-stream + SSE) and GET /v1/sessions/{id}/messages.",
+        "href": "/projects/",
+        "action": "Open Projects",
+    },
+    {
+        "title": "Stripe/Gemini-Style API Key Management",
+        "endpoint": "POST/PATCH/DELETE /api/v1/projects/{id}/api-keys · /rotate · /revoke",
+        "summary": "Centered floating Create, Created (strict show-once), Edit, and Confirmation modals with scopes, expiration presets, per-key RPM, search/filter/sort, and clear prefix-only 401 guidance.",
+        "href": "/projects/",
+        "action": "Manage Keys",
+    },
+    {
+        "title": "Update & Sync New Metadata",
+        "endpoint": "POST /api/v1/sources/{id}/sync",
+        "summary": "Read-only drift detection and incremental schema re-scan with snapshot diff summary and automatic mapping revalidation.",
+        "href": "/connections/",
+        "action": "View Sources",
+    },
+    {
+        "title": "Source & Catalog Scaling + _udb_* Auto-Allow",
+        "endpoint": "Projects → Source & Catalog",
+        "summary": "Paginated listing up to 5,000 tables, compact permissions_json save payload, search/status/type filters, and automatic _udb_* allowlisting.",
+        "href": "/projects/",
+        "action": "Open Catalog",
+    },
+    {
+        "title": "7-Provider Allowlist & MariaDB Hardening",
+        "endpoint": "mysql · mariadb · mongodb · mssql · snowflake · databricks · custom",
+        "summary": "Native PyMongo connector for MongoDB, passwordless local root (none://), SHOW VIEW information_schema.columns fallback, and exact 1044/1142 GRANT SQL hints.",
+        "href": "/connections/",
+        "action": "Connect DB",
+    },
+    {
+        "title": "Requests & Audit Excel / CSV Export",
+        "endpoint": "GET /projects/{id}/logs/export/?format=xlsx|csv",
+        "summary": "Downloads recent runtime requests, admin audit events, and centralized external chat history summary in Excel (.xlsx) or CSV format.",
+        "href": "/projects/",
+        "action": "Open Projects",
+    },
+)
+
+
+def _inline_md_safe(text: str) -> str:
+    import html as _html
+    import re as _re
+
+    escaped = _html.escape(text)
+    escaped = _re.sub(r"`([^`]+)`", r'<code style="background:#f1f5f9;padding:1px 5px;border-radius:4px;font-size:12px;">\1</code>', escaped)
+    escaped = _re.sub(r"\*\*([^*]+)\*\*", r"<strong>\1</strong>", escaped)
+    return escaped
+
+
+def _render_safe_markdown(md_text: str) -> str:
+    import html as _html
+
+    lines = md_text.replace("\r\n", "\n").split("\n")
+    out: list[str] = []
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        if not line.strip():
+            i += 1
+            continue
+        if line.strip().startswith("```"):
+            code_lines: list[str] = []
+            i += 1
+            while i < len(lines) and not lines[i].strip().startswith("```"):
+                code_lines.append(lines[i])
+                i += 1
+            i += 1
+            out.append(f'<pre class="ih-pre" style="margin:8px 0;font-size:11.5px;">{_html.escape(chr(10).join(code_lines))}</pre>')
+            continue
+        if line.startswith("# "):
+            out.append(f'<h1 style="font-size:20px;margin:12px 0 8px;">{_inline_md_safe(line[2:].strip())}</h1>')
+            i += 1
+            continue
+        if line.startswith("## "):
+            out.append(f'<h2 style="font-size:15.5px;margin:16px 0 6px;border-bottom:1px solid var(--z-border);padding-bottom:4px;">{_inline_md_safe(line[3:].strip())}</h2>')
+            i += 1
+            continue
+        if line.startswith("### "):
+            out.append(f'<h3 style="font-size:13.5px;margin:12px 0 4px;color:var(--z-blue-hover);">{_inline_md_safe(line[4:].strip())}</h3>')
+            i += 1
+            continue
+        if line.strip() == "---":
+            out.append('<hr style="border:0;border-top:1px solid var(--z-border);margin:14px 0;">')
+            i += 1
+            continue
+        if line.lstrip().startswith("> "):
+            quote_lines: list[str] = []
+            while i < len(lines) and lines[i].lstrip().startswith("> "):
+                quote_lines.append(lines[i].lstrip()[2:])
+                i += 1
+            out.append(f'<blockquote style="margin:8px 0;padding:8px 12px;border-left:3px solid var(--z-blue);background:var(--z-blue-soft);border-radius:0 6px 6px 0;font-size:12.5px;">{"<br>".join(_inline_md_safe(q) for q in quote_lines)}</blockquote>')
+            continue
+        if "|" in line and i + 1 < len(lines) and "---" in lines[i + 1] and "|" in lines[i + 1]:
+            hdrs = [c.strip() for c in line.strip().strip("|").split("|")]
+            i += 2
+            rows_html: list[str] = []
+            while i < len(lines) and lines[i].strip().startswith("|"):
+                cells = [c.strip() for c in lines[i].strip().strip("|").split("|")]
+                rows_html.append("<tr>" + "".join(f"<td>{_inline_md_safe(c)}</td>" for c in cells) + "</tr>")
+                i += 1
+            out.append(
+                '<div class="table-wrap" style="margin:10px 0;"><table class="pj-table"><thead><tr>'
+                + "".join(f"<th>{_inline_md_safe(h)}</th>" for h in hdrs)
+                + "</tr></thead><tbody>"
+                + "".join(rows_html)
+                + "</tbody></table></div>"
+            )
+            continue
+        if line.lstrip().startswith(("- ", "* ")):
+            items: list[str] = []
+            while i < len(lines) and lines[i].lstrip().startswith(("- ", "* ")):
+                items.append(f"<li>{_inline_md_safe(lines[i].lstrip()[2:])}</li>")
+                i += 1
+            out.append('<ul style="margin:6px 0 8px 18px;display:grid;gap:3px;">' + "".join(items) + "</ul>")
+            continue
+        para: list[str] = []
+        while i < len(lines) and lines[i].strip() and not lines[i].lstrip().startswith(("#", "```", "> ", "- ", "* ", "---")):
+            para.append(lines[i])
+            i += 1
+        out.append(f'<p style="margin:6px 0;">{_inline_md_safe(" ".join(para))}</p>')
+    return "\n".join(out)
+
+
+def docs_view(request: HttpRequest) -> HttpResponse:
+    """In-app Docs page covering all newly added RAD-SDB functions and markdown guides."""
+    from pathlib import Path
+
+    try:
+        with _client() as c:
+            ctx = _shell_context(c, active_nav="docs", breadcrumb="Documentation")
+        docs_by_key = {d["key"]: d for d in _DOCS_ALLOWLIST}
+        req_key = request.GET.get("doc", "unified-storage").strip()
+        active_doc = docs_by_key.get(req_key, _DOCS_ALLOWLIST[0])
+        docs_dir = Path(__file__).resolve().parents[4] / "docs"
+        doc_path = (docs_dir / active_doc["filename"]).resolve()
+        if doc_path.parent != docs_dir.resolve() or not doc_path.exists():
+            raw_md = f"# {active_doc['label']}\n\nDocument file not found: `docs/{active_doc['filename']}`."
+        else:
+            raw_md = doc_path.read_text(encoding="utf-8")
+        ctx.update(
+            {
+                "doc_items": _DOCS_ALLOWLIST,
+                "active_doc": active_doc,
+                "new_features": _NEW_FEATURES_CATALOG,
+                "raw_markdown": raw_md,
+                "rendered_html": _render_safe_markdown(raw_md),
+            }
+        )
+        return render(request, "dashboard/docs.html", ctx)
+    except Exception as exc:
+        return _render_error(request, exc)

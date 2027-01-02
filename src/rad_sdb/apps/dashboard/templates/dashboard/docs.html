@@ -1,0 +1,89 @@
+{% extends "dashboard/base.html" %}
+{% block content %}
+<div class="pj-wrap pj-zoho">
+  <section class="pj-banner">
+    <div class="pj-banner-left">
+      <div class="pj-banner-icon" aria-hidden="true">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
+      </div>
+      <div style="min-width:0;">
+        <div class="pj-banner-title-row">
+          <h1 class="pj-banner-title">RAD-SDB Documentation &amp; New Features</h1>
+          <span class="pj-pill is-ok">Live Reference</span>
+        </div>
+        <div class="pj-banner-meta">
+          <span>Complete guide to newly added functions, API endpoints, security rules, and storage modes.</span>
+        </div>
+      </div>
+    </div>
+    <div class="pj-banner-actions">
+      <a class="btn btn-sm" href="/projects/">Projects</a>
+      <a class="btn btn-sm" href="/integrations/">Integration Hub</a>
+      <a class="btn btn-primary btn-sm" href="/connections/">+ Connect DB</a>
+    </div>
+  </section>
+
+  <!-- Quick Guide: All Newly Added Functions -->
+  <section class="card">
+    <h2 class="section-title" style="margin-bottom:10px;">What&apos;s New — Platform Features &amp; Endpoints</h2>
+    <div class="table-wrap">
+      <table class="pj-table">
+        <thead>
+          <tr>
+            <th>Feature</th>
+            <th>Key API / Route</th>
+            <th>What It Does</th>
+            <th>Status</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for feat in new_features %}
+          <tr>
+            <td><strong>{{ feat.title }}</strong></td>
+            <td class="mono" style="font-size:11.5px;color:var(--z-blue-hover);">{{ feat.endpoint }}</td>
+            <td style="font-size:12.5px;color:var(--z-text-sub);">{{ feat.summary }}</td>
+            <td>
+              {% if feat.href %}
+              <a class="pj-pill is-info" href="{{ feat.href }}">{{ feat.action }} →</a>
+              {% else %}
+              <span class="pj-pill is-ok">Active</span>
+              {% endif %}
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- Interactive Markdown Document Reader -->
+  <div style="display:grid;grid-template-columns:250px minmax(0,1fr);gap:16px;align-items:start;">
+    <section class="card" style="padding:12px;">
+      <div class="pj-section-label" style="margin-bottom:8px;">Documentation Files</div>
+      <div style="display:flex;flex-direction:column;gap:4px;">
+        {% for doc in doc_items %}
+        <a href="/docs/?doc={{ doc.key }}"
+           style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:8px 10px;border-radius:7px;font-size:12.5px;text-decoration:none;border:1px solid {% if active_doc.key == doc.key %}var(--z-blue-border){% else %}transparent{% endif %};background:{% if active_doc.key == doc.key %}var(--z-blue-soft){% else %}transparent{% endif %};color:{% if active_doc.key == doc.key %}var(--z-blue-hover){% else %}var(--z-text-sub){% endif %};font-weight:{% if active_doc.key == doc.key %}600{% else %}500{% endif %};">
+          <span>{{ doc.label }}</span>
+          <span class="pj-pill {% if doc.is_new %}is-ok{% else %}is-muted{% endif %}" style="font-size:9.5px;padding:1px 6px;">{% if doc.is_new %}NEW{% else %}DOC{% endif %}</span>
+        </a>
+        {% endfor %}
+      </div>
+    </section>
+
+    <section class="card" style="min-width:0;">
+      <div class="pj-section-head" style="margin-bottom:10px;">
+        <div>
+          <h2 class="section-title" style="margin:0;">{{ active_doc.label }}</h2>
+          <div class="pj-sub-note mono">docs/{{ active_doc.filename }}</div>
+        </div>
+        <button type="button" class="pj-copy-btn" data-copy-target="rad-doc-raw">Copy Markdown</button>
+      </div>
+      <div id="rad-doc-rendered" style="font-size:13px;line-height:1.65;color:var(--z-text);">
+        {{ rendered_html|safe }}
+      </div>
+      <pre id="rad-doc-raw" style="display:none;">{{ raw_markdown }}</pre>
+    </section>
+  </div>
+</div>
+{% endblock %}

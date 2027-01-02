@@ -28,6 +28,7 @@
   <div class="ih-jump-bar">
     <span class="pj-section-label" style="margin-right:4px;">Jump to:</span>
     <a class="ih-jump-pill" href="#ih-flow-sec">Interactive Flow</a>
+    <a class="ih-jump-pill" href="#ih-build-sec">Build External App</a>
     <a class="ih-jump-pill" href="#ih-tester-sec">Checklist &amp; Tester</a>
     <a class="ih-jump-pill" href="#ih-code-sec">Code Examples</a>
     <a class="ih-jump-pill" href="#ih-endpoints-sec">Endpoints &amp; Errors</a>
@@ -151,6 +152,114 @@
           <div id="ih-ins-sec" class="ih-inspector-sec">✓ No RAD API key or DB credential ever touches the browser or mobile app.</div>
         </div>
         <pre id="ih-ins-code" class="ih-inspector-code"></pre>
+      </div>
+    </div>
+  </section>
+
+  <!-- Quick-Build Blueprint: How to Build an External Chat App with Centralized Memory -->
+  <section id="ih-build-sec" class="card">
+    <div class="pj-section-head">
+      <div>
+        <h2 class="section-title" style="margin:0;">Build Your Own External Chat App</h2>
+        <div class="pj-sub-note">Complete blueprint based on the reference <strong>Simple AI Chat</strong> docs &amp; RAD-SDB centralized memory (zero local conversation tables needed).</div>
+      </div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;">
+        <a class="btn btn-sm" href="/docs/?doc=external-readme">Quickstart README</a>
+        <a class="btn btn-sm" href="/docs/?doc=external-architecture">Architecture</a>
+        <a class="btn btn-sm" href="/docs/?doc=external-ui">UI Spec</a>
+        <a class="btn btn-primary btn-sm" href="/docs/?doc=centralized-memory">Centralized Memory →</a>
+      </div>
+    </div>
+
+    <div class="grid-2" style="margin-top:8px;">
+      <div style="min-width:0;display:flex;flex-direction:column;gap:10px;">
+        <div class="pj-section-label">1. Recommended Local Port Map</div>
+        <div class="table-wrap">
+          <table class="pj-table">
+            <thead><tr><th>Service</th><th>Default URL</th><th>Role</th></tr></thead>
+            <tbody>
+              <tr><td><strong>RAD-SDB API</strong></td><td class="mono">{{ overview.api_base_url }}</td><td style="font-size:12px;">Exposes <code>/v1/chat/completions</code> &amp; <code>/v1/sessions*</code></td></tr>
+              <tr><td><strong>RAD-SDB Dashboard</strong></td><td class="mono">http://127.0.0.1:8080</td><td style="font-size:12px;">Projects, Access Policy, API Keys, Docs</td></tr>
+              <tr><td><strong>External Chat App</strong></td><td class="mono">http://127.0.0.1:8001</td><td style="font-size:12px;">Lightweight UI + backend proxy (holds key)</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="pj-section-label" style="margin-top:4px;">2. Key Integration Rules (Centralized Memory)</div>
+        <ul style="margin:0 0 0 18px;font-size:12.5px;color:var(--z-text-sub);display:grid;gap:5px;">
+          <li><strong>No local chat tables:</strong> use <code>POST /v1/sessions</code>, <code>GET /v1/sessions</code>, <code>GET /v1/sessions/{id}/messages</code>, <code>PATCH</code>, and <code>DELETE</code>.</li>
+          <li><strong>Send latest message only:</strong> pass <code>messages: [{"role": "user", "content": "..."}]</code> with <code>session_id</code> and <code>user</code>. RAD-SDB loads follow-up context automatically.</li>
+          <li><strong>Default to Automatic Session Mode:</strong> never hardcode one fixed <code>session_id</code> across separate conversations.</li>
+          <li><strong>Health probe:</strong> call <code>GET /v1/project/me</code> for Test Connection instead of sending a <code>"ping"</code> prompt.</li>
+        </ul>
+      </div>
+
+      <div style="min-width:0;display:flex;flex-direction:column;gap:10px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;">
+          <span class="pj-section-label">3. External App <code>.env</code> Template</span>
+          <button type="button" class="pj-copy-btn" data-copy-target="ih-ext-env">Copy .env</button>
+        </div>
+        <pre id="ih-ext-env" class="ih-pre" style="font-size:11.5px;margin:0;">APP_HOST=127.0.0.1
+APP_PORT=8001
+
+RAD_API_BASE_URL={{ overview.api_base_url }}
+RAD_CHAT_ENDPOINT=/v1/chat/completions
+RAD_PROJECT_API_KEY=rad_pk_your_full_secret_key_here
+RAD_MODEL=rad-project
+RAD_USER_ID=external-user-123
+RAD_SESSION_MODE=auto</pre>
+
+        <div class="pj-section-label" style="margin-top:4px;">4. Rich Response Sections (Controlled by Access Policy)</div>
+        <div style="display:flex;flex-wrap:wrap;gap:6px;">
+          <span class="pj-pill is-ok">Summary → Paragraph</span>
+          <span class="pj-pill is-info">Table → Filterable Card + CSV</span>
+          <span class="pj-pill is-info">SQL → Collapsible Code Card</span>
+          <span class="pj-pill is-info">Structured Output → KPI Metric Card</span>
+          <span class="pj-pill is-muted">Trace → Collapsible Audit Meta</span>
+        </div>
+        <div class="pj-sub-note" style="margin:0;">Configure exactly which sections each project exposes under <strong>Projects → Access Policy</strong> (safe DOM rendering — never use raw <code>innerHTML</code>).</div>
+      </div>
+    </div>
+
+    <!-- Already-Created RAD-SDB Memory Tables & Responsibility Split -->
+    <div style="margin-top:16px;padding-top:14px;border-top:1px solid var(--z-border);">
+      <div class="pj-section-head" style="margin-bottom:8px;">
+        <div>
+          <span class="pj-section-label">5. RAD-SDB Already Manages All Chat &amp; Memory Tables (Zero DB Required in Your App)</span>
+          <div class="pj-sub-note" style="margin:2px 0 0;">Just paste your own UI + the <strong>Thin Backend (Zero-DB)</strong> snippet below. RAD-SDB creates and maintains every table automatically.</div>
+        </div>
+        <a class="btn btn-sm" href="/docs/?doc=unified-storage">Storage Architecture →</a>
+      </div>
+
+      <div class="grid-2">
+        <div class="table-wrap">
+          <table class="pj-table">
+            <thead><tr><th>Table (Auto-Created by RAD-SDB)</th><th>Mode</th><th>What It Stores</th></tr></thead>
+            <tbody>
+              <tr><td class="mono"><strong>_udb_chat_sessions</strong></td><td><span class="pj-pill is-ok">in_db</span></td><td style="font-size:12px;">Conversations, titles, timestamps, user/project/session isolation</td></tr>
+              <tr><td class="mono"><strong>_udb_chat_turns</strong></td><td><span class="pj-pill is-ok">in_db</span></td><td style="font-size:12px;">Messages, monotonic <code>seq</code>, idempotency key, SQL, trace, snapshot</td></tr>
+              <tr><td class="mono"><strong>_udb_memory_summaries</strong></td><td><span class="pj-pill is-ok">in_db</span></td><td style="font-size:12px;">Rolling follow-up summaries for long conversations</td></tr>
+              <tr><td class="mono"><strong>_udb_memory_context</strong></td><td><span class="pj-pill is-ok">in_db</span></td><td style="font-size:12px;">Persistent table references &amp; active snapshot state</td></tr>
+              <tr><td class="mono"><strong>project_session_mappings</strong></td><td><span class="pj-pill is-info">separate</span></td><td style="font-size:12px;">Centralized sessions in <code>control.db</code> (protects read-only source DBs)</td></tr>
+              <tr><td class="mono"><strong>project_chat_messages</strong></td><td><span class="pj-pill is-info">separate</span></td><td style="font-size:12px;">Ordered user/assistant messages, idempotency keys &amp; structured data</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="table-wrap">
+          <table class="pj-table">
+            <thead><tr><th>Workflow Step</th><th>Handled By</th></tr></thead>
+            <tbody>
+              <tr><td style="font-size:12.5px;">HTML / CSS chat layout &amp; branding</td><td><span class="pj-pill is-muted">Your App UI</span></td></tr>
+              <tr><td style="font-size:12.5px;">Store <code>RAD_PROJECT_API_KEY</code> safely in <code>.env</code></td><td><span class="pj-pill is-muted">Your Thin Proxy</span></td></tr>
+              <tr><td style="font-size:12.5px;">Create / list / rename / delete sessions</td><td><span class="pj-pill is-ok">RAD-SDB</span></td></tr>
+              <tr><td style="font-size:12.5px;">Save messages &amp; prevent duplicate retries</td><td><span class="pj-pill is-ok">RAD-SDB</span></td></tr>
+              <tr><td style="font-size:12.5px;">Follow-up context &amp; rolling summaries</td><td><span class="pj-pill is-ok">RAD-SDB</span></td></tr>
+              <tr><td style="font-size:12.5px;">Metadata scan, SQLGlot AST guard &amp; AI calls</td><td><span class="pj-pill is-ok">RAD-SDB</span></td></tr>
+              <tr><td style="font-size:12.5px;">Access Policy filtering (Response / SQL / Table / Structure / Trace)</td><td><span class="pj-pill is-ok">RAD-SDB</span></td></tr>
+            </tbody>
+          </table>
+        </div>
       </div>
     </div>
   </section>
@@ -302,6 +411,9 @@
       <button type="button" class="ih-code-tab" data-code-tab="php">PHP / Laravel</button>
       <button type="button" class="ih-code-tab" data-code-tab="sse">SSE Streaming</button>
       <button type="button" class="ih-code-tab" data-code-tab="hmac">Signed HMAC User</button>
+      <button type="button" class="ih-code-tab" data-code-tab="memory">Centralized Memory</button>
+      <button type="button" class="ih-code-tab" data-code-tab="thin_proxy">Thin Backend (Zero-DB)</button>
+      <button type="button" class="ih-code-tab" data-code-tab="frontend_js">Frontend JS Wiring</button>
     </div>
     {% for lang, code in examples.items %}
     <div class="ih-code-pane {% if lang == 'curl' %}active{% endif %}" data-code-pane="{{ lang }}">
@@ -404,5 +516,5 @@
     </div>
   </section>
 </div>
-<script src="/static/dashboard/projects.js?v=20261229f"></script>
+<script src="/static/dashboard/projects.js?v=20270102b"></script>
 {% endblock %}
