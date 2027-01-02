@@ -3,6 +3,19 @@
 All notable changes to `rad-sdb` are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.1.3] - 2027-01-02
+
+### Added
+- Multi-project external integration control plane (`projects`, hashed `project_api_keys`, table/column permissions, role policies, per-project AI configs, centralized chat memory, audit/request logs, `/v1/*` runtime APIs, and pure-Python `.xlsx`/CSV export).
+- Projects Dashboard, Project Workspace (with Live Chat UI), and Integration Hub UI screens.
+- Expanded database provider allowlist (`mysql`, `mariadb`, `mongodb`, `mssql`, `snowflake`, `databricks`, `custom`) with `vault://` secret references and MongoDB read-only query guard.
+
+### Fixed
+- Fixed cross-platform POSIX absolute SQLite/DuckDB URL parsing in `parse_custom_db_url()` (`sqlite:////tmp/...` → `/tmp/...`).
+- Fixed Bandit `B608`/`B104` findings in MySQL fingerprint query, `in_db_manager.py`, `planner.py`, and CLI host checks.
+- Hardened session cookie privacy (server-side single-read TTL stash for one-time API keys and diagnostic output), fail-closed `signed_hmac` role enforcement, per-IP `/v1/*` auth-failure rate limiting, and `1 MB` request body cap (`HTTP 413`).
+- Updated `LICENSE` copyright to `Rahuman T` and fixed `CONTRIBUTING.md` repository URL.
+
 ## [0.1.2] - 2026-12-28
 
 ### Added
