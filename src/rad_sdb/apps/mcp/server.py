@@ -30,7 +30,7 @@ except ImportError:  # pragma: no cover - optional extra
     _MCP_AVAILABLE = False
 
 MCP_SERVER_NAME = "udip-database-intelligence"
-MCP_SERVER_VERSION = "0.1.3"
+MCP_SERVER_VERSION = "0.1.4"
 MCP_INSTRUCTIONS = (
     "UDIP provides deterministic, read-only database metadata and AST-validated SQL execution. "
     "Always start with `list_databases`, then inspect schema via `list_tables`, `describe_table`, "

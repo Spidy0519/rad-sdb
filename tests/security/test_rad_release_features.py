@@ -226,7 +226,7 @@ def test_rad_cli_version_flag() -> None:
     runner = CliRunner()
     res = runner.invoke(rad_cli, ["--version"])
     assert res.exit_code == 0
-    assert "rad-sdb 0.1.3" in res.output
+    assert "rad-sdb 0.1.4" in res.output
 
 
 def test_rad_doctor_and_auto_port_fallback(tmp_path: Path, monkeypatch) -> None:
