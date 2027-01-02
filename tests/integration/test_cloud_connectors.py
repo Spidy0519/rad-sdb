@@ -167,6 +167,7 @@ def test_snowflake_and_databricks_api_scan_and_execute(tmp_path: Path, monkeypat
 
     cfg = Settings(
         storage_mode="in_db",
+        allow_sidecar_catalog=True,
         connections_registry_path=str(tmp_path / "connections.json"),
         ai_env_path=None,
         ai_config_path=None,

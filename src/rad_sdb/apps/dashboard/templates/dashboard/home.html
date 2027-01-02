@@ -84,7 +84,7 @@
     <div id="db-step-1">
       <div class="swap-section-head">
         <h2>Choose a Database</h2>
-        <p>RAD-SDB connects in <strong>read-only mode</strong> and stores all internal metadata separately in its own local metadata database (<code>.udb/metadata.db</code>). Zero <code>_udb_*</code> tables are ever created inside your source database.</p>
+        <p>RAD-SDB stores all internal <strong>metadata, AI chat history, follow-ups, and memory</strong> inside dedicated <code>_udb_*</code> tables (or <code>udb_meta</code> schema on PostgreSQL/SQL Server) in your connected database. Business tables remain strictly <strong>read-only</strong> to AI queries. No separate <code>metadata.db</code> or <code>chat.db</code> is created automatically.</p>
       </div>
 
       <div class="dbp-controls">

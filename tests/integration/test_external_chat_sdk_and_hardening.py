@@ -42,6 +42,7 @@ def _settings(
     return Settings(
         environment="test",
         storage_mode=storage_mode,
+        allow_legacy_separate=(storage_mode == "separate"),
         metadata_db_url=f"sqlite:///{(tmp_path / 'metadata.db').as_posix()}",
         connections_registry_path=str(tmp_path / "connections.json"),
         control_db_url=f"sqlite:///{(tmp_path / 'control.db').as_posix()}",

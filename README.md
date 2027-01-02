@@ -55,9 +55,10 @@ pip install "rad-sdb[keyring]"      # Store secrets in OS Keyring
 pip install "rad-sdb[mcp]"          # Streamable HTTP & stdio MCP server SDK
 ```
 
-> **Read-only database user recommendation:** Always connect with a **least-privilege, read-only database account** (`SELECT`-only on business tables) in production.
-> - In **`UDB_STORAGE_MODE=separate`** (recommended for strict read-only source DBs), RAD-SDB stores catalog metadata in its own database (`~/.rad/metadata.db` or `UDB_METADATA_DB_URL`), so the source DB user only ever needs `SELECT`.
-> - In default **`in_db`** mode, RAD-SDB creates and updates internal `_udb_*` / `udb_meta` catalog tables inside the connected DB, so grant `CREATE`/`INSERT`/`UPDATE`/`DELETE` **only** on that metadata namespace/schema — keep business tables read-only.
+> **Single connected database & read-only business queries:**
+> - **Default (`UDB_STORAGE_MODE=in_db`):** RAD-SDB automatically initializes and stores all internal **metadata, AI chat history, follow-ups, and memory** inside dedicated `_udb_*` tables (or `udb_meta` schema on PostgreSQL/MSSQL) in the **same connected database**. Business tables remain strictly **read-only** (`SELECT`-only AST-guarded). Grant `CREATE`/`INDEX`/`SELECT`/`INSERT`/`UPDATE`/`DELETE` **only** on `_udb_%` / `udb_meta` (or set a dedicated `storage_username` writer credential).
+> - **No silent separate DB:** RAD-SDB does not silently create `metadata.db` or `chat.db`. Legacy `UDB_STORAGE_MODE=separate` requires explicit opt-in (`UDB_ALLOW_LEGACY_SEPARATE=true`).
+> - **API-key-only external apps:** External apps only need a `rad_pk_...` key with `from rad_sdb import RADClient` (`rad.chat(message=..., session_id=...)`) — zero DB credentials or AI keys required in the external app.
 
 ## Security Highlights
 

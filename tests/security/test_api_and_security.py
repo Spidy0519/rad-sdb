@@ -16,6 +16,7 @@ from rad_sdb.core.config import Settings
 def _make_settings(tmp_path: Path, tokens: dict | None = None) -> Settings:
     return Settings(
         storage_mode="separate",
+        allow_legacy_separate=True,
         metadata_db_url=f"sqlite:///{(tmp_path / 'api_meta.db').as_posix()}",
         default_workspace_id="ws_alpha",
         default_workspace_name="Alpha",

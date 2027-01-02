@@ -22,11 +22,19 @@ class Settings(BaseSettings):
     log_level: str = Field(default="INFO")
     metadata_db_url: str = Field(
         default="sqlite:///./.udb/metadata.db",
-        description="Dedicated local metadata catalog DB URL (used in default storage_mode='separate'; never writes inside customer source DBs).",
+        description="Legacy-only metadata DB URL (used ONLY when UDB_STORAGE_MODE=separate AND UDB_ALLOW_LEGACY_SEPARATE=true).",
     )
     storage_mode: str = Field(
-        default="separate",
-        description="separate (default, recommended: RAD-SDB stores all internal metadata locally, never touching source DBs) | in_db (legacy opt-in only).",
+        default="in_db",
+        description="in_db (default & mandatory: stores metadata, chat history, follow-ups, and memory inside the connected database) | separate (legacy migration only; requires UDB_ALLOW_LEGACY_SEPARATE=true).",
+    )
+    allow_legacy_separate: bool = Field(
+        default=False,
+        description="Explicit opt-in required to run legacy UDB_STORAGE_MODE=separate during migration.",
+    )
+    allow_sidecar_catalog: bool = Field(
+        default=False,
+        description="Explicit opt-in allowing non-relational/cloud-warehouse sources (MongoDB, Snowflake, Databricks) to use a local sidecar SQLite catalog instead of failing loudly.",
     )
     connections_registry_path: str = Field(
         default=".udb/connections.json",

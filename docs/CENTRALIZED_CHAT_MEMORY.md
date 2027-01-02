@@ -5,9 +5,11 @@ This document explains how RAD-SDB manages conversation lifecycle, follow-up mem
 ---
 
 ## 1. Storage Backend Selection
-RAD-SDB routes memory operations cleanly with zero duplicate storage:
-- In **`UDB_STORAGE_MODE=in_db`**, all external project sessions and messages live directly inside the connected source database (`_udb_chat_sessions`, `_udb_chat_turns`, `_udb_memory_summaries`, `_udb_memory_context`).
-- In **`UDB_STORAGE_MODE=separate`**, external project sessions and messages live in RAD-SDB's control database (`.udb/control.db` → `project_session_mappings`, `project_chat_messages`) so read-only customer databases are never modified.
+RAD-SDB stores **all operational metadata, chat history, follow-ups, and memory inside the connected source database (`UDB_STORAGE_MODE=in_db`, default)**:
+- **`_udb_chat_sessions`, `_udb_chat_turns`, `_udb_memory_summaries`, `_udb_memory_context`** live directly inside the connected database (or `udb_meta.*` schema on PostgreSQL/MSSQL).
+- **`control.db`** holds only protected control-plane records (projects, hashed API keys, permissions, AI configs, audit/request logs).
+- Legacy `UDB_STORAGE_MODE=separate` is disabled by default unless `UDB_ALLOW_LEGACY_SEPARATE=true` is explicitly set for migration (`rad migrate-in-db` copies legacy rows idempotently without deleting source files).
+- No separate `metadata.db` or `chat.db` is created automatically. If the connected database lacks privileges for `_udb_*` tables, RAD-SDB fails clearly with exact `GRANT` SQL instead of falling back.
 
 ---
 

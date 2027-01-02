@@ -15,7 +15,7 @@ def main() -> None:
     existing_pp = env.get("PYTHONPATH", "")
     env["PYTHONPATH"] = f"{src_dir}{os.pathsep}{existing_pp}" if existing_pp else src_dir
     env.setdefault("UDB_API_URL", "http://127.0.0.1:8000")
-    # Do NOT force UDB_STORAGE_MODE here so .env (e.g. separate for read-only DB users) is respected.
+    # Default operational storage is connected database (UDB_STORAGE_MODE=in_db).
 
     api_proc = subprocess.Popen(
         [
