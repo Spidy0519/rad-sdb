@@ -317,18 +317,26 @@ def _serialize_session_message(msg: dict[str, Any], proj: dict[str, Any]) -> dic
     return out
 
 
-def _safe_table_meta(result: dict[str, Any], *, max_sample_rows: int = 50) -> dict[str, Any] | None:
+def _safe_table_meta(
+    result: dict[str, Any],
+    *,
+    max_sample_rows: int = 50,
+    include_sample_rows: bool = True,
+) -> dict[str, Any] | None:
     cols = [str(c) for c in (result.get("columns") or [])]
     rows = list(result.get("rows") or [])
     if not cols or not rows:
         return None
     raw_rc = result.get("row_count")
     row_count = int(raw_rc) if raw_rc is not None else len(rows)
+    stored_rows = rows[:max_sample_rows] if include_sample_rows else []
     return {
         "columns": cols,
         "row_count": row_count,
-        "truncated": bool(result.get("truncated")) or row_count > min(len(rows), max_sample_rows),
-        "sample_rows": rows[:max_sample_rows],
+        "truncated": bool(result.get("truncated")) or (
+            include_sample_rows and row_count > min(len(rows), max_sample_rows)
+        ),
+        "sample_rows": stored_rows,
     }
 
 
@@ -438,7 +446,12 @@ def build_project_routers(
         source_id = str(proj.get("source_id") or "").strip()
         if not source_id:
             return None
-        _src, store = require_store_for_source(request.app.state.container, ws_id, source_id)
+        try:
+            _src, store = require_store_for_source(request.app.state.container, ws_id, source_id)
+        except UDBError:
+            raise
+        except Exception as exc:
+            raise SourceUnavailableError("Connected database source is unavailable.") from exc
         from rad_sdb.storage.in_db_manager import SourceCatalogStore
 
         if not isinstance(store, SourceCatalogStore):
@@ -523,6 +536,7 @@ def build_project_routers(
             expose_structure=bool(payload.get("expose_structure", False)),
             expose_trace=bool(payload.get("expose_trace", False)),
             allow_system_catalogs=bool(payload.get("allow_system_catalogs", False)),
+            chat_retention_days=_parse_int_field(payload.get("chat_retention_days") or 0, "chat_retention_days"),
             status="draft",
         )
         request.app.state.project_audit.record(
@@ -633,6 +647,7 @@ def build_project_routers(
             "expose_structure",
             "expose_trace",
             "allow_system_catalogs",
+            "chat_retention_days",
         ):
             if field in payload:
                 updates[field] = payload[field]
@@ -1916,6 +1931,40 @@ def build_project_routers(
 
     # ── Public Runtime API (/v1/*) ───────────────────────────────────────
 
+    @admin.post("/projects/{project_id}/sessions/prune")
+    def admin_prune_project_sessions(
+        project_id: str,
+        request: Request,
+        payload: dict[str, Any] | None = None,
+        principal: Principal = Depends(get_principal),  # noqa: B008
+        ws_id: str = Depends(_resolve_ws),
+    ) -> dict[str, Any]:
+        """Prune expired chat sessions for a project using configured or explicit retention_days."""
+        proj = request.app.state.projects.get(project_id, workspace_id=ws_id)
+        if proj is None or proj["status"] == "deleted":
+            raise NotFoundError("Project not found.", details={"project_id": project_id})
+        body = payload or {}
+        if "retention_days" in body and body["retention_days"] is not None:
+            eff_days = _parse_int_field(body["retention_days"], "retention_days")
+        else:
+            eff_days = int(proj.get("chat_retention_days") or request.app.state.settings.chat_retention_days or 0)
+        in_db_store = _in_db_store(request, ws_id, proj)
+        if in_db_store is not None:
+            pruned = in_db_store.prune_expired_sessions(
+                ws_id, project_id=project_id, retention_days=eff_days
+            )
+        else:
+            pruned = request.app.state.project_sessions.prune_expired_sessions(
+                project_id=project_id, retention_days=eff_days
+            )
+        request.app.state.project_audit.record(
+            action="sessions.pruned",
+            actor=principal.user_id,
+            project_id=project_id,
+            details={"retention_days": eff_days, "deleted_sessions": pruned},
+        )
+        return {"project_id": project_id, "retention_days": eff_days, "deleted_sessions": pruned}
+
     @runtime.get("/project/me")
     def runtime_project_me(
         principal: ProjectPrincipal = Depends(get_project_read_principal),  # noqa: B008
@@ -2197,19 +2246,28 @@ def build_project_routers(
             )
 
         try:
-            question, prior_from_payload = _extract_messages_payload(payload.get("messages"))
+            raw_msgs = payload.get("messages")
+            if not raw_msgs and isinstance(payload.get("message"), str) and payload["message"].strip():
+                raw_msgs = [{"role": "user", "content": payload["message"].strip()}]
+            question, prior_from_payload = _extract_messages_payload(raw_msgs)
 
             if not proj.get("source_id") or not proj.get("active_snapshot_id"):
                 raise CatalogNotReadyError("The project catalog is not active yet.")
 
-            # Validate source & snapshot ownership server-side
+            # Validate source & snapshot ownership server-side (reusing immutable snapshot cache)
+            t_ctx = time.perf_counter()
             try:
                 src, store = require_store_for_source(
                     request.app.state.container, principal.workspace_id, proj["source_id"]
                 )
-                snap = store.snapshots.get(
-                    principal.workspace_id, proj["active_snapshot_id"], include_objects=False
-                )
+                snap_cache = request.app.state.snapshot_cache
+                snap = snap_cache.get(principal.workspace_id, src.id, proj["active_snapshot_id"])
+                if snap is None:
+                    snap = store.snapshots.get(
+                        principal.workspace_id, proj["active_snapshot_id"], include_objects=True
+                    )
+                    if snap is not None and snap.source_id == src.id:
+                        snap_cache.put(principal.workspace_id, src.id, proj["active_snapshot_id"], snap)
             except Exception as exc:
                 raise SourceUnavailableError("Project database source is unavailable.") from exc
             if snap is None or snap.source_id != src.id:
@@ -2244,6 +2302,7 @@ def build_project_routers(
                     project_id=principal.project_id,
                     user_id=ext_user,
                     external_session_id=ext_session_id,
+                    api_key_id=principal.api_key_id,
                 )
             else:
                 sess_map = request.app.state.project_sessions.get_or_create(
@@ -2290,14 +2349,14 @@ def build_project_routers(
                     _log(200)
                     return JSONResponse(status_code=200, content=replay_body, headers={"X-Request-Id": req_id})
 
-            # Hydrate ConnectionMemoryStore from authoritative DB messages
-            # (in_db: connected source DB _udb_chat_turns; separate: control.db project_chat_messages)
+            # Hydrate ConnectionMemoryStore with a lean window of recent messages
+            # (keeps DB reads & FreeLLMAPI auto-router prompts compact and fast).
             persisted_msgs = (
-                in_db_store.get_scoped_recent_messages(sess_map["internal_session_id"], limit=24)
+                in_db_store.get_scoped_recent_messages(sess_map["internal_session_id"], limit=8)
                 if in_db_store is not None
                 else request.app.state.project_sessions.get_recent_messages(
                     session_mapping_id=sess_map["id"],
-                    limit=24,
+                    limit=8,
                 )
             )
             seed_legacy = prior_from_payload if (not persisted_msgs and prior_from_payload) else []
@@ -2329,6 +2388,8 @@ def build_project_routers(
             )
 
             # Run blocking ask pipeline in threadpool so asyncio stays responsive
+            ctx_ms = round((time.perf_counter() - t_ctx) * 1000.0, 2)
+            t_pipe = time.perf_counter()
             res = await asyncio.wait_for(
                 asyncio.to_thread(
                     run_ask_pipeline,
@@ -2340,6 +2401,7 @@ def build_project_routers(
                 ),
                 timeout=float(request.app.state.settings.project_stream_max_seconds),
             )
+            pipe_ms = round((time.perf_counter() - t_pipe) * 1000.0, 2)
         except TimeoutError:
             err = SourceUnavailableError("Request timed out.")
             _log(err.status_code, error_code=err.code)
@@ -2419,6 +2481,9 @@ def build_project_routers(
             if isinstance(res.get("structured_output"), dict) and res.get("structured_output")
             else None
         )
+        t_persist = time.perf_counter()
+        persist_rows = bool(request.app.state.settings.persist_chat_sample_rows)
+        table_meta_obj = _safe_table_meta(res, include_sample_rows=persist_rows)
         if in_db_store is not None:
             saved_user, saved_assistant = in_db_store.save_scoped_exchange(
                 sess_map["internal_session_id"],
@@ -2428,13 +2493,15 @@ def build_project_routers(
                 sql_text=str(res.get("sql") or "").strip() or None,
                 referenced_tables=ref_tables,
                 summary_text=str(res.get("response_summary") or res.get("direct_reply") or "").strip() or None,
-                table_meta=_safe_table_meta(res),
+                table_meta=table_meta_obj,
                 structured_output=struct_payload,
                 trace=trace_payload,
                 snapshot_id=str(res.get("pinned_snapshot_id") or snap.id),
                 provider_used=str(res.get("provider_used") or "builtin"),
                 model_used=str(res.get("model_used") or ""),
                 duration_ms=float(res.get("duration_ms") or 0.0),
+                last_intent=str(res.get("intent") or ""),
+                last_normalized_question=str(res.get("normalized_question") or question),
                 prior_legacy_messages=seed_legacy or None,
             )
         else:
@@ -2446,12 +2513,28 @@ def build_project_routers(
                 sql_text=str(res.get("sql") or "").strip() or None,
                 referenced_tables=ref_tables,
                 summary_text=str(res.get("response_summary") or res.get("direct_reply") or "").strip() or None,
-                table_meta=_safe_table_meta(res),
+                table_meta=table_meta_obj,
                 structured_output=struct_payload,
                 trace=trace_payload,
                 snapshot_id=res.get("pinned_snapshot_id") or snap.id,
                 prior_legacy_messages=seed_legacy or None,
             )
+
+        persist_ms = round((time.perf_counter() - t_persist) * 1000.0, 2)
+        total_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+        server_timing = f"context;dur={ctx_ms}, pipeline;dur={pipe_ms}, persist;dur={persist_ms}, total;dur={total_ms}"
+        logger.info(
+            "runtime_chat_timing",
+            project_id=principal.project_id,
+            request_id=req_id,
+            provider_used=res.get("provider_used"),
+            model_used=res.get("model_used"),
+            context_ms=ctx_ms,
+            pipeline_ms=pipe_ms,
+            persist_ms=persist_ms,
+            total_ms=total_ms,
+            stream=is_stream,
+        )
 
         if not is_stream:
             body: dict[str, Any] = {
@@ -2495,7 +2578,11 @@ def build_project_routers(
                 model_used=res.get("model_used"),
                 usage=usage,
             )
-            return JSONResponse(status_code=200, content=body, headers={"X-Request-Id": req_id})
+            return JSONResponse(
+                status_code=200,
+                content=body,
+                headers={"X-Request-Id": req_id, "Server-Timing": server_timing},
+            )
 
         # Staged SSE streaming (emits safe assistant delta chunks after discrete pipeline completes)
         max_stream_s = float(request.app.state.settings.project_stream_max_seconds)
@@ -2549,6 +2636,7 @@ def build_project_routers(
             media_type="text/event-stream",
             headers={
                 "X-Request-Id": req_id,
+                "Server-Timing": server_timing,
                 "Cache-Control": "no-cache",
                 "X-Accel-Buffering": "no",
             },

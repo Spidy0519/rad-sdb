@@ -9,6 +9,9 @@ from __future__ import annotations
 
 import json
 import re
+import secrets
+import threading
+import time
 from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import quote_plus
@@ -24,6 +27,37 @@ from .views import _client, _render_error, _shell_context
 _VALID_PROJECT_TABS = frozenset(
     {"overview", "chat", "catalog", "ai", "keys", "policy", "integration", "logs"}
 )
+
+# Server-side single-read TTL stash for one-time API key reveals so raw secrets
+# NEVER enter Django's signed_cookies browser session cookie.
+_ONCE_KEY_TTL_SECONDS = 120.0
+_ONCE_KEY_LOCK = threading.Lock()
+_ONCE_KEY_STASH: dict[str, tuple[float, str, dict[str, Any]]] = {}
+
+
+def _stash_once_key(project_id: str, payload: dict[str, Any]) -> str:
+    now = time.monotonic()
+    token = secrets.token_urlsafe(24)
+    with _ONCE_KEY_LOCK:
+        expired = [k for k, (exp, _pid, _val) in _ONCE_KEY_STASH.items() if exp <= now]
+        for k in expired:
+            _ONCE_KEY_STASH.pop(k, None)
+        _ONCE_KEY_STASH[token] = (now + _ONCE_KEY_TTL_SECONDS, project_id, payload)
+    return token
+
+
+def _pop_once_key(project_id: str, token: str | None) -> dict[str, Any] | None:
+    if not token:
+        return None
+    now = time.monotonic()
+    with _ONCE_KEY_LOCK:
+        entry = _ONCE_KEY_STASH.pop(str(token), None)
+    if entry is None:
+        return None
+    exp, owner_pid, payload = entry
+    if exp <= now or owner_pid != project_id:
+        return None
+    return payload
 
 
 def _safe_tab(raw: str, default: str = "overview") -> str:
@@ -452,8 +486,8 @@ def project_detail_view(request: HttpRequest, project_id: str) -> HttpResponse:
     """Dedicated per-project workspace with segmented tabs & interactive Live Chat UI."""
     try:
         tab = _safe_tab(request.GET.get("tab", "overview"))
-        once_raw = request.session.pop(f"rad_once_key_{project_id}", None)
-        once_key_info = once_raw if isinstance(once_raw, dict) else ({"secret": once_raw} if once_raw else None)
+        once_token = request.session.pop(f"rad_once_key_{project_id}", None)
+        once_key_info = _pop_once_key(project_id, once_token if isinstance(once_token, str) else None)
         with _client() as c:
             ctx = _shell_context(c, active_nav="projects", breadcrumb="Project Workspace")
             project = _annotate_readiness(c.get_project(project_id))
@@ -840,19 +874,22 @@ def project_key_action(request: HttpRequest, project_id: str) -> HttpResponse:
                 res = c.create_project_api_key(project_id, create_payload)
                 ak = res.get("api_key") or {}
                 raw_sec = res["secret"]
-                request.session[f"rad_once_key_{project_id}"] = {
-                    "secret": raw_sec,
-                    "name": ak.get("name", "default"),
-                    "id": ak.get("id", ""),
-                    "prefix": ak.get("key_prefix", ""),
-                    "scopes": ak.get("scopes") or ["chat"],
-                    "rate_limit_rpm": ak.get("rate_limit_rpm"),
-                    "status": ak.get("status", "active"),
-                    "created_at": str(ak.get("created_at") or "")[:19],
-                    "expires_at": str(ak.get("expires_at") or "")[:10] if ak.get("expires_at") else "Never",
-                    "is_rotated": False,
-                    "env_line": f"RAD_PROJECT_API_KEY={raw_sec}",
-                }
+                request.session[f"rad_once_key_{project_id}"] = _stash_once_key(
+                    project_id,
+                    {
+                        "secret": raw_sec,
+                        "name": ak.get("name", "default"),
+                        "id": ak.get("id", ""),
+                        "prefix": ak.get("key_prefix", ""),
+                        "scopes": ak.get("scopes") or ["chat"],
+                        "rate_limit_rpm": ak.get("rate_limit_rpm"),
+                        "status": ak.get("status", "active"),
+                        "created_at": str(ak.get("created_at") or "")[:19],
+                        "expires_at": str(ak.get("expires_at") or "")[:10] if ak.get("expires_at") else "Never",
+                        "is_rotated": False,
+                        "env_line": f"RAD_PROJECT_API_KEY={raw_sec}",
+                    },
+                )
                 return _redir(
                     f"/projects/{project_id}/?tab=keys",
                     msg="API key created successfully.",
@@ -880,19 +917,22 @@ def project_key_action(request: HttpRequest, project_id: str) -> HttpResponse:
                 res = c.rotate_project_api_key(project_id, key_id)
                 ak = res.get("api_key") or {}
                 raw_sec = res["secret"]
-                request.session[f"rad_once_key_{project_id}"] = {
-                    "secret": raw_sec,
-                    "name": ak.get("name", "default"),
-                    "id": ak.get("id", ""),
-                    "prefix": ak.get("key_prefix", ""),
-                    "scopes": ak.get("scopes") or ["chat"],
-                    "rate_limit_rpm": ak.get("rate_limit_rpm"),
-                    "status": ak.get("status", "active"),
-                    "created_at": str(ak.get("created_at") or "")[:19],
-                    "expires_at": str(ak.get("expires_at") or "")[:19] if ak.get("expires_at") else "Never",
-                    "is_rotated": True,
-                    "env_line": f"RAD_PROJECT_API_KEY={raw_sec}",
-                }
+                request.session[f"rad_once_key_{project_id}"] = _stash_once_key(
+                    project_id,
+                    {
+                        "secret": raw_sec,
+                        "name": ak.get("name", "default"),
+                        "id": ak.get("id", ""),
+                        "prefix": ak.get("key_prefix", ""),
+                        "scopes": ak.get("scopes") or ["chat"],
+                        "rate_limit_rpm": ak.get("rate_limit_rpm"),
+                        "status": ak.get("status", "active"),
+                        "created_at": str(ak.get("created_at") or "")[:19],
+                        "expires_at": str(ak.get("expires_at") or "")[:19] if ak.get("expires_at") else "Never",
+                        "is_rotated": True,
+                        "env_line": f"RAD_PROJECT_API_KEY={raw_sec}",
+                    },
+                )
                 return _redir(
                     f"/projects/{project_id}/?tab=keys",
                     msg="API key rotated. Copy your new full key from the popup dialog — the previous key is revoked.",

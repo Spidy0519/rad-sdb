@@ -17,6 +17,7 @@ _PROJECT_OPTIONAL_COLUMNS: tuple[tuple[str, str], ...] = (
     ("expose_tables", "BOOLEAN NOT NULL DEFAULT 0"),
     ("expose_structure", "BOOLEAN NOT NULL DEFAULT 0"),
     ("expose_trace", "BOOLEAN NOT NULL DEFAULT 0"),
+    ("chat_retention_days", "INTEGER NOT NULL DEFAULT 0"),
 )
 
 _SESSION_OPTIONAL_COLUMNS: tuple[tuple[str, str], ...] = (

@@ -79,7 +79,7 @@ from .project_auth import (
     resolve_api_key_pepper,
 )
 from .project_routes import build_project_routers
-from .project_runtime import ProjectAIManagerPool, ProjectRuntimeContext
+from .project_runtime import ProjectAIManagerPool, ProjectRuntimeContext, SnapshotObjectCache
 from .schemas import (
     CreateSourceRequest,
     ImportReferenceModelRequest,
@@ -463,6 +463,7 @@ def create_app(
     app.state.ai_manager = None
     app.state.ai_memory = None
     app.state.context_cache = SnapshotContextCache()
+    app.state.snapshot_cache = SnapshotObjectCache(ttl_seconds=60.0, max_entries=64)
     app.state.drift_checked_at = {}
     app.state.dashboard_wsgi = None
     app.state.control_db = control_db
@@ -473,6 +474,12 @@ def create_app(
     app.state.project_sessions = ProjectSessionRepository(control_db)
     app.state.project_logs = ProjectLogRepository(control_db)
     app.state.project_audit = ProjectAuditRepository(control_db)
+    # Apply configured non-destructive retention pruning on startup
+    with suppress(Exception):
+        app.state.project_logs.prune_older_than(cfg.project_request_retention_days)
+    if cfg.chat_retention_days > 0:
+        with suppress(Exception):
+            app.state.project_sessions.prune_expired_sessions(retention_days=cfg.chat_retention_days)
     app.state.secret_vault = secret_vault
     app.state.api_key_pepper = resolve_api_key_pepper(cfg.api_key_pepper, secret_vault)
     app.state.project_rate_limiter = ProjectRateLimiter()
@@ -1919,7 +1926,12 @@ def create_app(
         drift_checked = False
         auto_rescanned = False
         if explicit_snap_id:
-            snap = store.snapshots.get(ws_id, str(explicit_snap_id), include_objects=True)
+            snap_cache: SnapshotObjectCache = request.app.state.snapshot_cache
+            snap = snap_cache.get(ws_id, src.id, str(explicit_snap_id))
+            if snap is None:
+                snap = store.snapshots.get(ws_id, str(explicit_snap_id), include_objects=True)
+                if snap is not None and snap.source_id == src.id:
+                    snap_cache.put(ws_id, src.id, str(explicit_snap_id), snap)
             if snap is None or snap.source_id != src.id:
                 raise ValidationError(
                     f"Snapshot '{explicit_snap_id}' does not belong to database '{src.name}'. "

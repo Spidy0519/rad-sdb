@@ -16,10 +16,16 @@ _CHAT_SESSION_OPTIONAL_COLUMNS: tuple[tuple[str, str], ...] = (
     ("project_id", "VARCHAR(64) NOT NULL DEFAULT ''"),
     ("user_id", "VARCHAR(128) NOT NULL DEFAULT '_admin'"),
     ("external_session_id", "VARCHAR(128) NOT NULL DEFAULT ''"),
+    ("api_key_id", "VARCHAR(64)"),
     ("status", "VARCHAR(32) NOT NULL DEFAULT 'active'"),
     ("message_count", "INTEGER NOT NULL DEFAULT 0"),
     ("last_message_preview", "VARCHAR(500) NOT NULL DEFAULT ''"),
     ("last_message_at", "DATETIME"),
+    ("expires_at", "DATETIME"),
+)
+
+_CHAT_TABLE_NAMES = frozenset(
+    {"_udb_chat_sessions", "_udb_chat_turns", "_udb_memory_summaries", "_udb_memory_context"}
 )
 
 _CHAT_TURN_OPTIONAL_COLUMNS: tuple[tuple[str, str], ...] = (
@@ -87,12 +93,47 @@ class MetadataDatabase:
         )
 
     def create_schema(self) -> None:
-        """Create tables idempotently and apply safe additive memory-column upgrades."""
+        """Create metadata and chat tables idempotently and apply safe additive upgrades."""
+        self.ensure_metadata_tables()
+        self.ensure_chat_tables()
+
+    def ensure_metadata_tables(self) -> None:
+        """Create/upgrade the 16 catalog & semantic metadata tables independently of chat tables."""
         from . import models as _models  # noqa: F401
 
-        Base.metadata.create_all(self.engine)
+        tables = [tbl for name, tbl in Base.metadata.tables.items() if name not in _CHAT_TABLE_NAMES]
+        Base.metadata.create_all(self.engine, tables=tables)
+
+    def ensure_chat_tables(self) -> None:
+        """Create/upgrade the 4 ``_udb_chat_*`` / ``_udb_memory_*`` tables independently."""
+        from . import models as _models  # noqa: F401
+
+        tables = [tbl for name, tbl in Base.metadata.tables.items() if name in _CHAT_TABLE_NAMES]
+        Base.metadata.create_all(self.engine, tables=tables)
         self._ensure_columns("_udb_chat_sessions", _CHAT_SESSION_OPTIONAL_COLUMNS)
         self._ensure_columns("_udb_chat_turns", _CHAT_TURN_OPTIONAL_COLUMNS)
+        self._backfill_chat_constraints()
+
+    def _backfill_chat_constraints(self) -> None:
+        """Safely backfill legacy empty keys and add partial unique index for idempotency."""
+        insp = inspect(self.engine)
+        dialect = self.engine.dialect.name
+        with self.engine.begin() as conn:
+            if insp.has_table("_udb_chat_sessions"):
+                conn.execute(
+                    text(
+                        "UPDATE _udb_chat_sessions SET external_session_id = id "
+                        "WHERE external_session_id IS NULL OR external_session_id = ''"
+                    )
+                )
+            if insp.has_table("_udb_chat_turns") and dialect in ("sqlite", "postgresql"):
+                conn.execute(
+                    text(
+                        "CREATE UNIQUE INDEX IF NOT EXISTS uq_udb_ct_sess_idemp_nn "
+                        "ON _udb_chat_turns (session_id, idempotency_key) "
+                        "WHERE idempotency_key IS NOT NULL"
+                    )
+                )
 
     def _ensure_columns(self, table_name: str, columns: tuple[tuple[str, str], ...]) -> None:
         insp = inspect(self.engine)

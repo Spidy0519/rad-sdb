@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import threading
+import time
 from dataclasses import dataclass
 from typing import Any
 
@@ -33,6 +34,50 @@ class ProjectRuntimeContext:
     cache_scope: str
     rolling_summary: str = ""
     skip_turn_persist: bool = False
+
+
+class SnapshotObjectCache:
+    """Bounded TTL cache for immutable ``CatalogSnapshot`` objects (with columns).
+
+    Eliminates duplicate full-schema DB reloads on repeated ``/v1/chat/completions`` calls.
+    """
+
+    def __init__(self, *, ttl_seconds: float = 60.0, max_entries: int = 64) -> None:
+        self._ttl = ttl_seconds
+        self._max = max_entries
+        self._lock = threading.Lock()
+        self._entries: dict[tuple[str, str, str], tuple[float, Any]] = {}
+
+    def get(self, workspace_id: str, source_id: str, snapshot_id: str) -> Any | None:
+        key = (workspace_id, source_id, snapshot_id)
+        now = time.monotonic()
+        with self._lock:
+            item = self._entries.get(key)
+            if item is None:
+                return None
+            exp, snap = item
+            if exp <= now:
+                self._entries.pop(key, None)
+                return None
+            return snap
+
+    def put(self, workspace_id: str, source_id: str, snapshot_id: str, snap: Any) -> None:
+        key = (workspace_id, source_id, snapshot_id)
+        now = time.monotonic()
+        with self._lock:
+            if len(self._entries) >= self._max and key not in self._entries:
+                expired = [k for k, (e, _v) in self._entries.items() if e <= now]
+                for k in expired:
+                    self._entries.pop(k, None)
+                if len(self._entries) >= self._max:
+                    oldest_key = min(self._entries, key=lambda k: self._entries[k][0])
+                    self._entries.pop(oldest_key, None)
+            self._entries[key] = (now + self._ttl, snap)
+
+    def invalidate_source(self, source_id: str) -> None:
+        with self._lock:
+            for k in [k for k in self._entries if k[1] == source_id]:
+                self._entries.pop(k, None)
 
 
 class ProjectAIManagerPool:
