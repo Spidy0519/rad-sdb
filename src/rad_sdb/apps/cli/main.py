@@ -107,8 +107,9 @@ def _serve_single_port(*, host: str, port: int, no_browser: bool, port_explicit:
     if host not in _WILDCARD_HOSTS:
         allowed_hosts.add(host)
 
+    eff_mode = os.environ.get("UDB_STORAGE_MODE", "in_db").strip().lower() or "in_db"
     cfg = Settings(
-        storage_mode=os.environ.get("UDB_STORAGE_MODE", "separate"),
+        storage_mode=eff_mode,
         connections_registry_path=str(rad_home / "connections.json"),
         ai_env_path=str(env_path),
         ai_config_path=str(rad_home / "ai_providers.json"),
@@ -138,6 +139,7 @@ def _serve_single_port(*, host: str, port: int, no_browser: bool, port_explicit:
 
     url = f"http://{'127.0.0.1' if host in _WILDCARD_HOSTS else host}:{port}/"
     console.print(f"\n[bold blue]RAD-SDB v{__version__}[/bold blue] running on [link={url}]{url}[/link]")
+    console.print(f"  Storage  : {'connected database (_udb_* tables)' if cfg.storage_mode == 'in_db' else 'legacy separate (' + cfg.metadata_db_url + ')'}")
     console.print(f"  Data dir : {rad_home}")
     console.print(f"  API docs : {url}docs")
     console.print(f"  MCP HTTP : {url}mcp/")
@@ -506,6 +508,46 @@ def mcp_serve(
     if token:
         argv.extend(["--token", token])
     mcp_main(argv)
+
+
+@app.command("migrate-in-db")
+def migrate_in_db(
+    apply: bool = typer.Option(False, "--apply", help="Write migrated rows into connected DBs (default is dry-run)."),
+    control_db_url: str | None = typer.Option(None, "--control-db", help="Path/URL to legacy control.db."),
+    connections_path: Path | None = typer.Option(None, "--connections", help="Path to connections.json."),  # noqa: B008
+    pg_schema: str = typer.Option("udb_meta", "--pg-schema", help="Dedicated schema for PostgreSQL/MSSQL."),
+    allow_sidecar: bool = typer.Option(False, "--allow-sidecar", help="Allow sidecar catalogs for non-SQL sources."),
+) -> None:
+    """Safely copy legacy control.db chat history into each project's connected database (non-destructive)."""
+    _configure_console_encoding()
+    from rad_sdb.core.secrets import DefaultSecretResolver
+    from rad_sdb.core.vault import SecretVault
+    from rad_sdb.storage.connection_registry import ConnectionRegistry
+    from rad_sdb.storage.control_db import ControlDatabase
+    from rad_sdb.storage.legacy_migrate import migrate_control_chat_to_in_db
+
+    rad_home = ensure_rad_home()
+    eff_control = control_db_url or os.environ.get(
+        "UDB_CONTROL_DB_URL", f"sqlite:///{(rad_home / 'control.db').as_posix()}"
+    )
+    eff_conn = connections_path or (rad_home / "connections.json")
+    cdb = ControlDatabase(eff_control)
+    vault = SecretVault(rad_home)
+    resolver = DefaultSecretResolver(allowed_file_dir=str(rad_home / "secrets"), vault=vault)
+    try:
+        report = migrate_control_chat_to_in_db(
+            control_db=cdb,
+            connections=ConnectionRegistry(eff_conn),
+            secret_resolver=resolver,
+            pg_schema=pg_schema,
+            dry_run=not apply,
+            allow_sidecar_catalog=allow_sidecar,
+        )
+    finally:
+        cdb.dispose()
+    _dump(report.to_dict())
+    if report.errors:
+        raise typer.Exit(1)
 
 
 if __name__ == "__main__":

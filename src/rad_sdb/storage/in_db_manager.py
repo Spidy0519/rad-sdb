@@ -60,16 +60,33 @@ def _uses_sidecar_catalog(source: DataSource) -> bool:
     )
 
 
-def build_in_db_url(source: DataSource, resolver: SecretResolver, *, pg_schema: str = "udb_meta") -> str | URL:
-    """Build a write-capable URL targeting the source DB for ``_udb_*`` metadata tables ONLY.
+def build_in_db_url(
+    source: DataSource,
+    resolver: SecretResolver,
+    *,
+    pg_schema: str = "udb_meta",
+    allow_sidecar_catalog: bool = False,
+) -> str | URL:
+    """Build a write-capable URL targeting the source DB for ``_udb_*`` tables.
 
-    Read-only analytical warehouses, experimental dialects, and custom connections use the
-    isolated sidecar catalog ``~/.rad/catalogs/<source_id>.db`` so target DBs remain strictly
-    read-only.
+    Non-relational/cloud-warehouse sources (MongoDB, Snowflake, Databricks, unsupported
+    custom dialects) do NOT silently fall back to local SQLite sidecar files — they
+    require explicit opt-in via ``allow_sidecar_catalog=True`` or
+    ``extra_options['allow_sidecar_catalog'] = True``.
     """
     spec = get_provider_spec(source.provider.value)
     family = resolve_engine_family(source.provider.value, source.extra_options)
     if _uses_sidecar_catalog(source):
+        opts_sc = source.extra_options or {}
+        if not (allow_sidecar_catalog or bool(opts_sc.get("allow_sidecar_catalog", False))):
+            raise ValidationError(
+                f"Provider '{source.provider.value}' (engine family '{family}') cannot host "
+                "relational _udb_* metadata and chat tables directly inside the connected database. "
+                "No separate SQLite database was created automatically. "
+                "To explicitly allow a local sidecar catalog for this source, set "
+                "extra_options.allow_sidecar_catalog=true or UDB_ALLOW_SIDECAR_CATALOG=true.",
+                details={"source_id": source.id, "provider": source.provider.value, "family": family},
+            )
         rad_dir = ensure_rad_home() / "catalogs"
         rad_dir.mkdir(parents=True, exist_ok=True)
         safe_id = re.sub(r"[^A-Za-z0-9_.-]", "_", source.id)
@@ -157,6 +174,7 @@ def check_storage_permissions(
     resolver: SecretResolver,
     *,
     pg_schema: str = "udb_meta",
+    allow_sidecar_catalog: bool = False,
 ) -> dict[str, Any]:
     """Validate whether ``source``'s internal storage account can initialize ``_udb_*`` tables.
 
@@ -172,6 +190,26 @@ def check_storage_permissions(
     can_read = False
     can_write = False
     detail = ""
+    if _uses_sidecar_catalog(source):
+        opted_in = allow_sidecar_catalog or bool(opts.get("allow_sidecar_catalog", False))
+        return {
+            "ready": opted_in,
+            "location": location if opted_in else "none (in-DB relational tables unsupported)",
+            "family": family,
+            "storage_user": storage_user or None,
+            "uses_dedicated_storage_credential": False,
+            "can_read": opted_in,
+            "can_create": opted_in,
+            "can_write": opted_in,
+            "missing_permissions": [] if opted_in else ["IN_DB_RELATIONAL_TABLES"],
+            "grant_sql": None,
+            "detail": (
+                "Explicitly opted into local sidecar catalog (~/.rad/catalogs)."
+                if opted_in
+                else f"Provider '{source.provider.value}' cannot host relational _udb_* tables directly. "
+                "Set extra_options.allow_sidecar_catalog=true or UDB_ALLOW_SIDECAR_CATALOG=true to opt in explicitly."
+            ),
+        }
     if family == "sqlite":
         path = Path(source.database_name).expanduser().resolve()
         parent_writable = path.parent.exists() and path.parent.is_dir()
@@ -1425,11 +1463,18 @@ class SourceCatalogStore:
 class InDBCatalogManager:
     """Manages cached per-source ``SourceCatalogStore`` connections into connected DBs."""
 
-    def __init__(self, resolver: SecretResolver, *, pg_schema: str = "udb_meta") -> None:
+    def __init__(
+        self,
+        resolver: SecretResolver,
+        *,
+        pg_schema: str = "udb_meta",
+        allow_sidecar_catalog: bool = False,
+    ) -> None:
         if not re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", pg_schema):
             raise ValueError(f"Invalid metadata schema identifier: {pg_schema!r}")
         self._resolver = resolver
         self._pg_schema = pg_schema
+        self._allow_sidecar_catalog = allow_sidecar_catalog
         self._stores: dict[str, tuple[tuple[str, str | None, int | None, str, str | None, str, str, str], SourceCatalogStore]] = {}
         self._lock = threading.Lock()
 
@@ -1470,11 +1515,18 @@ class InDBCatalogManager:
                 # Connection details changed -> dispose stale engine before reconnecting
                 cached_store.db.dispose()
                 self._stores.pop(source.id, None)
-            db_url = build_in_db_url(source, self._resolver, pg_schema=self._pg_schema)
+            db_url = build_in_db_url(
+                source,
+                self._resolver,
+                pg_schema=self._pg_schema,
+                allow_sidecar_catalog=self._allow_sidecar_catalog,
+            )
             meta_db = MetadataDatabase(db_url)
             try:
                 self._ensure_dedicated_schema(meta_db.engine)
                 meta_db.create_schema()
+            except ValidationError:
+                raise
             except Exception as exc:
                 meta_db.dispose()
                 family = resolve_engine_family(source.provider.value, source.extra_options)

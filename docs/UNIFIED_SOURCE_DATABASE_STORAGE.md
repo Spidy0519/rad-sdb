@@ -6,12 +6,14 @@
 
 ## 1. Architecture Overview
 
-RAD-SDB supports two explicit storage modes via `UDB_STORAGE_MODE` (configured in `.env`):
+RAD-SDB uses the **connected database (`UDB_STORAGE_MODE=in_db`) as the default and mandatory operational storage** for metadata, chat history, follow-ups, and memory:
 
-| Mode | Where Metadata Lives | Where Built-in Chat Lives | Where External `/v1/sessions*` Memory Lives |
-|---|---|---|---|
-| **`in_db`** *(Unified Source Storage)* | Connected source DB (`_udb_*` / `udb_meta._udb_*`) | Same connected source DB (`_udb_chat_*`, `_udb_memory_*`) | Same connected source DB (`_udb_chat_*`, `_udb_memory_*`) |
-| **`separate`** *(Read-Only Source Protection)* | Local metadata DB (`.udb/metadata.db`) | In-memory cache + local metadata DB | Central control DB (`.udb/control.db` → `project_session_mappings`, `project_chat_messages`) |
+| Store | What Lives Here | Notes |
+|---|---|---|
+| **Connected Source DB (`_udb_*` / `udb_meta._udb_*`)** | All 16 metadata/semantic tables + `_udb_chat_sessions`, `_udb_chat_turns`, `_udb_memory_summaries`, `_udb_memory_context` | Auto-initialized idempotently on connect; business tables stay strictly read-only to AI queries. |
+| **Protected Control Plane (`control.db`)** | `projects`, hashed `project_api_keys`, `project_table_permissions`, `project_user_policies`, `project_ai_configs`, `project_request_logs`, `project_audit_logs` | Minimum security & project-management records only — never operational metadata or chat in normal mode. |
+| **Non-SQL / Warehouse Engines** | MongoDB, Snowflake, Databricks | Cannot host relational `_udb_*` SQL tables transparently; fail loudly unless explicitly opted into `UDB_ALLOW_SIDECAR_CATALOG=true` or `extra_options.allow_sidecar_catalog=true`. |
+| **Legacy `separate` mode** | Disabled by default | Requires explicit `UDB_ALLOW_LEGACY_SEPARATE=true` during migration only. Migrate safely with `rad migrate-in-db` (dry-run by default; `--apply` copies idempotently without deleting legacy files). |
 
 > **No silent fallback:** When `UDB_STORAGE_MODE=in_db` is active and a connected source database cannot initialize `_udb_*` tables (e.g., `CREATE command denied`), RAD-SDB raises an explicit error listing missing privileges and the exact `GRANT` SQL template. It **never** silently redirects writes to a separate database.
 

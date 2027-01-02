@@ -46,6 +46,7 @@ def _make_separate_app(tmp_path: Path) -> TestClient:
     settings = Settings(
         environment="test",
         storage_mode="separate",
+        allow_legacy_separate=True,
         metadata_db_url=f"sqlite:///{(tmp_path / 'metadata.db').as_posix()}",
         control_db_url=f"sqlite:///{(tmp_path / 'control.db').as_posix()}",
         secret_files_dir=str(tmp_path / "secrets"),
@@ -58,9 +59,10 @@ def _make_separate_app(tmp_path: Path) -> TestClient:
     return TestClient(create_app(settings=settings))
 
 
-def test_default_storage_mode_is_separate_and_no_silent_fallback(tmp_path: Path) -> None:
+def test_default_storage_mode_is_in_db_and_no_silent_fallback(tmp_path: Path) -> None:
     cfg = Settings(_env_file=None)
-    assert cfg.storage_mode == "separate"
+    assert cfg.storage_mode == "in_db"
+    assert cfg.allow_legacy_separate is False
 
     bad_cfg = Settings(
         _env_file=None,
@@ -70,11 +72,16 @@ def test_default_storage_mode_is_separate_and_no_silent_fallback(tmp_path: Path)
     with pytest.raises(ValueError, match="Invalid UDB_STORAGE_MODE"):
         build_container(bad_cfg)
 
+    unopted_sep = Settings(_env_file=None, storage_mode="separate")
+    with pytest.raises(ValueError, match="UDB_ALLOW_LEGACY_SEPARATE"):
+        build_container(unopted_sep)
+
     blocker = tmp_path / "not_a_dir"
     blocker.write_text("x", encoding="utf-8")
     broken_db_cfg = Settings(
         _env_file=None,
         storage_mode="separate",
+        allow_legacy_separate=True,
         metadata_db_url=f"sqlite:///{(blocker / 'meta.db').as_posix()}",
     )
     with pytest.raises(RuntimeError, match="Refusing to fall back"):
@@ -433,7 +440,7 @@ def test_dashboard_connections_ui_shows_only_six_providers(tmp_path: Path) -> No
             assert kept in html
         for removed in ("Neon", "Supabase", "CockroachDB", "Amazon RDS", "Amazon Aurora", "PlanetScale", "BigQuery"):
             assert removed not in html
-        assert "Zero <code>_udb_*</code> tables" in html
+        assert "No separate <code>metadata.db</code>" in html
 
 
 def test_sync_metadata_detects_drift_merges_and_reports_summary(tmp_path: Path) -> None:

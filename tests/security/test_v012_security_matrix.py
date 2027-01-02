@@ -270,6 +270,7 @@ def _make_auth_client(
         allow_local_no_auth=allow_local_no_auth,
         api_tokens=json.dumps(tokens) if tokens else "",
         storage_mode="separate",
+        allow_legacy_separate=True,
         metadata_db_url=f"sqlite:///{(tmp_path / 'auth_meta.db').as_posix()}",
         connections_registry_path=str(tmp_path / "connections.json"),
         ai_config_path=str(tmp_path / "ai_providers.json"),

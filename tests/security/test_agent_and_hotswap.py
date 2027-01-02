@@ -65,6 +65,7 @@ def _seed_test_school_source(container, ws_id: str, db_path: Path) -> str:
 def test_sql_guard_blocks_unsafe_and_hallucinated_sql(school_sqlite_db: Path, tmp_path: Path) -> None:
     cfg = Settings(
         storage_mode="separate",
+        allow_legacy_separate=True,
         metadata_db_url=f"sqlite:///{(tmp_path / 'guard_meta.db').as_posix()}",
         default_workspace_id="ws_guard",
         default_workspace_name="Guard",
@@ -143,6 +144,7 @@ def test_hot_swap_ai_never_leaks_raw_api_key() -> None:
 def test_chat_acceptance_demo_and_ambiguity(school_sqlite_db: Path, tmp_path: Path) -> None:
     cfg = Settings(
         storage_mode="separate",
+        allow_legacy_separate=True,
         metadata_db_url=f"sqlite:///{(tmp_path / 'chat_meta.db').as_posix()}",
         default_workspace_id="ws_chat",
         default_workspace_name="Chat Demo",

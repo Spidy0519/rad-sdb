@@ -236,12 +236,11 @@ RAD_SESSION_MODE=auto</pre>
           <table class="pj-table">
             <thead><tr><th>Table (Auto-Created by RAD-SDB)</th><th>Mode</th><th>What It Stores</th></tr></thead>
             <tbody>
-              <tr><td class="mono"><strong>_udb_chat_sessions</strong></td><td><span class="pj-pill is-ok">in_db</span></td><td style="font-size:12px;">Conversations, titles, timestamps, user/project/session isolation</td></tr>
-              <tr><td class="mono"><strong>_udb_chat_turns</strong></td><td><span class="pj-pill is-ok">in_db</span></td><td style="font-size:12px;">Messages, monotonic <code>seq</code>, idempotency key, SQL, trace, snapshot</td></tr>
-              <tr><td class="mono"><strong>_udb_memory_summaries</strong></td><td><span class="pj-pill is-ok">in_db</span></td><td style="font-size:12px;">Rolling follow-up summaries for long conversations</td></tr>
-              <tr><td class="mono"><strong>_udb_memory_context</strong></td><td><span class="pj-pill is-ok">in_db</span></td><td style="font-size:12px;">Persistent table references &amp; active snapshot state</td></tr>
-              <tr><td class="mono"><strong>project_session_mappings</strong></td><td><span class="pj-pill is-info">separate</span></td><td style="font-size:12px;">Centralized sessions in <code>control.db</code> (protects read-only source DBs)</td></tr>
-              <tr><td class="mono"><strong>project_chat_messages</strong></td><td><span class="pj-pill is-info">separate</span></td><td style="font-size:12px;">Ordered user/assistant messages, idempotency keys &amp; structured data</td></tr>
+              <tr><td class="mono"><strong>_udb_chat_sessions</strong></td><td><span class="pj-pill is-ok">connected DB</span></td><td style="font-size:12px;">Conversations, titles, timestamps, user/project/session isolation</td></tr>
+              <tr><td class="mono"><strong>_udb_chat_turns</strong></td><td><span class="pj-pill is-ok">connected DB</span></td><td style="font-size:12px;">Messages, monotonic <code>seq</code>, idempotency key, SQL, trace, snapshot</td></tr>
+              <tr><td class="mono"><strong>_udb_memory_summaries</strong></td><td><span class="pj-pill is-ok">connected DB</span></td><td style="font-size:12px;">Rolling follow-up summaries for long conversations</td></tr>
+              <tr><td class="mono"><strong>_udb_memory_context</strong></td><td><span class="pj-pill is-ok">connected DB</span></td><td style="font-size:12px;">Persistent table references, intent &amp; active snapshot state</td></tr>
+              <tr><td class="mono"><strong>project_api_keys / policies</strong></td><td><span class="pj-pill is-info">control.db</span></td><td style="font-size:12px;">Protected control-plane only: hashed keys, permissions, AI configs, audit logs</td></tr>
             </tbody>
           </table>
         </div>

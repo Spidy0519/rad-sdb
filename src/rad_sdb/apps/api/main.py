@@ -129,13 +129,24 @@ def build_container(settings: Settings, *, secret_vault: SecretVault | None = No
             storage_mode="in_db",
             registry=registry,
             conn_registry=ConnectionRegistry(settings.connections_registry_path),
-            in_db_manager=InDBCatalogManager(resolver, pg_schema=settings.metadata_schema_pg),
+            in_db_manager=InDBCatalogManager(
+                resolver,
+                pg_schema=settings.metadata_schema_pg,
+                allow_sidecar_catalog=settings.allow_sidecar_catalog,
+            ),
             settings=settings,
         )
 
     if settings.storage_mode != "separate":
         raise ValueError(
-            f"Invalid UDB_STORAGE_MODE '{settings.storage_mode}'. Use 'separate' (default, recommended)."
+            f"Invalid UDB_STORAGE_MODE '{settings.storage_mode}'. Use 'in_db' (default)."
+        )
+
+    if not settings.allow_legacy_separate:
+        raise ValueError(
+            "UDB_STORAGE_MODE=separate is disabled by default because RAD-SDB stores metadata, "
+            "chat history, follow-ups, and memory inside the connected database ('in_db'). "
+            "Set UDB_ALLOW_LEGACY_SEPARATE=true only for legacy migration or read-only inspection."
         )
 
     try:
@@ -1770,7 +1781,12 @@ def create_app(
             src = c.conn_registry.get(ws_id, source_id)
             if src is None:
                 raise NotFoundError("Source not found.", details={"source_id": source_id})
-            return check_storage_permissions(src, c.in_db_manager._resolver, pg_schema=cfg.metadata_schema_pg)
+            return check_storage_permissions(
+                src,
+                c.in_db_manager._resolver,
+                pg_schema=cfg.metadata_schema_pg,
+                allow_sidecar_catalog=cfg.allow_sidecar_catalog,
+            )
         return {
             "ready": True,
             "location": cfg.metadata_db_url,
