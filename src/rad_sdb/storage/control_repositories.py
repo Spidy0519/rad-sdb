@@ -63,6 +63,7 @@ def _project_to_dict(row: ProjectRow) -> dict[str, Any]:
         "expose_structure": bool(getattr(row, "expose_structure", False)),
         "expose_trace": bool(getattr(row, "expose_trace", False)),
         "allow_system_catalogs": bool(row.allow_system_catalogs),
+        "chat_retention_days": int(getattr(row, "chat_retention_days", 0) or 0),
         "status": row.status,
         "policy_version": row.policy_version,
         "created_at": row.created_at.isoformat() if row.created_at else None,
@@ -120,6 +121,7 @@ class ProjectRepository:
         expose_structure: bool = False,
         expose_trace: bool = False,
         allow_system_catalogs: bool = False,
+        chat_retention_days: int = 0,
         status: str = "draft",
     ) -> dict[str, Any]:
         clean_name = name.strip()
@@ -149,6 +151,7 @@ class ProjectRepository:
             expose_structure=bool(expose_structure),
             expose_trace=bool(expose_trace),
             allow_system_catalogs=bool(allow_system_catalogs),
+            chat_retention_days=max(0, min(int(chat_retention_days or 0), 3650)),
             status=status,
             policy_version=1,
             created_at=now,
@@ -159,7 +162,9 @@ class ProjectRepository:
             sess.flush()
             return _project_to_dict(row)
 
-    def get(self, project_id: str, *, workspace_id: str | None = None) -> dict[str, Any] | None:
+    def get(
+        self, project_id: str, *, workspace_id: str | None = None
+    ) -> dict[str, Any] | None:
         with self._db.session() as sess:
             stmt = select(ProjectRow).where(ProjectRow.id == project_id)
             if workspace_id is not None:
@@ -167,7 +172,9 @@ class ProjectRepository:
             row = sess.scalar(stmt)
             return _project_to_dict(row) if row is not None else None
 
-    def get_row(self, project_id: str, *, workspace_id: str | None = None) -> ProjectRow | None:
+    def get_row(
+        self, project_id: str, *, workspace_id: str | None = None
+    ) -> ProjectRow | None:
         with self._db.session() as sess:
             stmt = select(ProjectRow).where(ProjectRow.id == project_id)
             if workspace_id is not None:
@@ -202,14 +209,17 @@ class ProjectRepository:
             if search:
                 needle = search.strip().lower()
                 rows = [
-                    r for r in rows
+                    r
+                    for r in rows
                     if needle in r.name.lower()
                     or needle in r.id.lower()
                     or (r.external_ref and needle in r.external_ref.lower())
                 ]
             return [_project_to_dict(r) for r in rows]
 
-    def count_referencing_source(self, workspace_id: str, source_id: str) -> builtins_list[dict[str, Any]]:
+    def count_referencing_source(
+        self, workspace_id: str, source_id: str
+    ) -> builtins_list[dict[str, Any]]:
         """Return non-deleted projects currently referencing ``source_id``."""
         with self._db.session() as sess:
             rows = list(
@@ -223,7 +233,9 @@ class ProjectRepository:
             )
             return [_project_to_dict(r) for r in rows]
 
-    def update(self, project_id: str, *, workspace_id: str, **fields: Any) -> dict[str, Any]:
+    def update(
+        self, project_id: str, *, workspace_id: str, **fields: Any
+    ) -> dict[str, Any]:
         allowed = {
             "name",
             "description",
@@ -243,6 +255,7 @@ class ProjectRepository:
             "expose_structure",
             "expose_trace",
             "allow_system_catalogs",
+            "chat_retention_days",
             "status",
             "archived_at",
             "bump_policy_version",
@@ -258,7 +271,9 @@ class ProjectRepository:
                 )
             )
             if row is None:
-                raise NotFoundError("Project not found.", details={"project_id": project_id})
+                raise NotFoundError(
+                    "Project not found.", details={"project_id": project_id}
+                )
             bump = bool(fields.pop("bump_policy_version", False))
             for k, v in fields.items():
                 if k == "status" and v not in VALID_PROJECT_STATUSES:
@@ -274,6 +289,8 @@ class ProjectRepository:
                     v = max(1, min(int(v), 500))
                 if k == "rate_limit_rpm":
                     v = max(1, min(int(v), 10000))
+                if k == "chat_retention_days":
+                    v = max(0, min(int(v or 0), 3650))
                 setattr(row, k, v)
             if bump:
                 row.policy_version += 1
@@ -346,7 +363,11 @@ class ProjectPermissionRepository:
                     continue
                 sname = str(item.get("schema_name") or "").strip()
                 blocked = sorted(
-                    {str(c).strip().lower() for c in (item.get("blocked_columns") or []) if str(c).strip()}
+                    {
+                        str(c).strip().lower()
+                        for c in (item.get("blocked_columns") or [])
+                        if str(c).strip()
+                    }
                 )
                 is_allowed = bool(item.get("is_allowed", False))
                 sess.add(
@@ -424,7 +445,11 @@ class ProjectPermissionRepository:
                     external_role=role,
                     allowed_tables_json=clean_tables,
                     blocked_columns_json=clean_blocked,
-                    max_rows=max(1, min(int(max_rows), 500)) if max_rows is not None else None,
+                    max_rows=(
+                        max(1, min(int(max_rows), 500))
+                        if max_rows is not None
+                        else None
+                    ),
                     created_at=now,
                     updated_at=now,
                 )
@@ -432,7 +457,9 @@ class ProjectPermissionRepository:
             else:
                 existing.allowed_tables_json = clean_tables
                 existing.blocked_columns_json = clean_blocked
-                existing.max_rows = max(1, min(int(max_rows), 500)) if max_rows is not None else None
+                existing.max_rows = (
+                    max(1, min(int(max_rows), 500)) if max_rows is not None else None
+                )
                 existing.updated_at = now
             sess.execute(
                 update(ProjectRow)
@@ -447,7 +474,9 @@ class ProjectPermissionRepository:
                 "allowed_tables": list(existing.allowed_tables_json or []),
                 "blocked_columns": dict(existing.blocked_columns_json or {}),
                 "max_rows": existing.max_rows,
-                "updated_at": existing.updated_at.isoformat() if existing.updated_at else None,
+                "updated_at": (
+                    existing.updated_at.isoformat() if existing.updated_at else None
+                ),
             }
 
     def delete_role_policy(self, project_id: str, external_role: str) -> bool:
@@ -465,7 +494,9 @@ class ProjectPermissionRepository:
                 sess.execute(
                     update(ProjectRow)
                     .where(ProjectRow.id == project_id)
-                    .values(policy_version=ProjectRow.policy_version + 1, updated_at=now)
+                    .values(
+                        policy_version=ProjectRow.policy_version + 1, updated_at=now
+                    )
                 )
             return deleted
 
@@ -477,7 +508,9 @@ class ProjectAIConfigRepository:
     def get(self, project_id: str) -> dict[str, Any] | None:
         with self._db.session() as sess:
             row = sess.scalar(
-                select(ProjectAIConfigRow).where(ProjectAIConfigRow.project_id == project_id)
+                select(ProjectAIConfigRow).where(
+                    ProjectAIConfigRow.project_id == project_id
+                )
             )
             if row is None:
                 return None
@@ -511,7 +544,9 @@ class ProjectAIConfigRepository:
         now = _utcnow()
         with self._db.session() as sess:
             row = sess.scalar(
-                select(ProjectAIConfigRow).where(ProjectAIConfigRow.project_id == project_id)
+                select(ProjectAIConfigRow).where(
+                    ProjectAIConfigRow.project_id == project_id
+                )
             )
             if row is None:
                 row = ProjectAIConfigRow(
@@ -566,7 +601,9 @@ class ProjectAIConfigRepository:
         now = _utcnow()
         with self._db.session() as sess:
             row = sess.scalar(
-                select(ProjectAIConfigRow).where(ProjectAIConfigRow.project_id == project_id)
+                select(ProjectAIConfigRow).where(
+                    ProjectAIConfigRow.project_id == project_id
+                )
             )
             deleted_info: dict[str, Any] | None = None
             if row is not None:
@@ -587,7 +624,11 @@ class ProjectAIConfigRepository:
 
 class ProjectAPIKeyRepository:
     def __init__(self, db: ControlDatabase) -> None:
+        import threading
+
         self._db = db
+        self._used_lock = threading.Lock()
+        self._last_marked: dict[str, float] = {}
 
     def create(
         self,
@@ -601,10 +642,14 @@ class ProjectAPIKeyRepository:
         expires_at: datetime | None = None,
         created_by: str = "admin",
     ) -> dict[str, Any]:
-        clean_scopes = sorted({s.strip().lower() for s in (scopes or ["chat"]) if s.strip()}) or ["chat"]
+        clean_scopes = sorted(
+            {s.strip().lower() for s in (scopes or ["chat"]) if s.strip()}
+        ) or ["chat"]
         with self._db.session() as sess:
             existing = sess.scalar(
-                select(ProjectAPIKeyRow).where(ProjectAPIKeyRow.key_prefix == key_prefix)
+                select(ProjectAPIKeyRow).where(
+                    ProjectAPIKeyRow.key_prefix == key_prefix
+                )
             )
             if existing is not None:
                 raise ConflictError("API key prefix collision; retry key generation.")
@@ -615,7 +660,9 @@ class ProjectAPIKeyRepository:
                 key_prefix=key_prefix,
                 key_hash=key_hash,
                 scopes_json=clean_scopes,
-                rate_limit_rpm=max(1, min(int(rate_limit_rpm), 10000)) if rate_limit_rpm else None,
+                rate_limit_rpm=(
+                    max(1, min(int(rate_limit_rpm), 10000)) if rate_limit_rpm else None
+                ),
                 expires_at=expires_at,
                 created_at=_utcnow(),
                 created_by=created_by,
@@ -627,7 +674,9 @@ class ProjectAPIKeyRepository:
     def get_by_prefix_raw(self, key_prefix: str) -> ProjectAPIKeyRow | None:
         with self._db.session() as sess:
             return sess.scalar(
-                select(ProjectAPIKeyRow).where(ProjectAPIKeyRow.key_prefix == key_prefix)
+                select(ProjectAPIKeyRow).where(
+                    ProjectAPIKeyRow.key_prefix == key_prefix
+                )
             )
 
     def get(self, project_id: str, key_id: str) -> dict[str, Any] | None:
@@ -651,7 +700,19 @@ class ProjectAPIKeyRepository:
             )
             return [_api_key_to_dict(r) for r in rows]
 
-    def mark_used(self, key_id: str) -> None:
+    def mark_used(self, key_id: str, *, min_interval_seconds: float = 30.0) -> None:
+        import time
+
+        now = time.monotonic()
+        with self._used_lock:
+            prev = self._last_marked.get(key_id)
+            if prev is not None and (now - prev) < min_interval_seconds:
+                return
+            if len(self._last_marked) > 5000:
+                cutoff = now - min_interval_seconds
+                for k in [k for k, ts in self._last_marked.items() if ts < cutoff]:
+                    self._last_marked.pop(k, None)
+            self._last_marked[key_id] = now
         with self._db.session() as sess:
             sess.execute(
                 update(ProjectAPIKeyRow)
@@ -900,7 +961,9 @@ class ProjectSessionRepository:
             )
             total = int(
                 sess.scalar(
-                    select(func.count()).select_from(ProjectSessionMappingRow).where(*base_filter)
+                    select(func.count())
+                    .select_from(ProjectSessionMappingRow)
+                    .where(*base_filter)
                 )
                 or 0
             )
@@ -1017,7 +1080,9 @@ class ProjectSessionRepository:
             rows = list(
                 sess.scalars(
                     select(ProjectChatMessageRow)
-                    .where(ProjectChatMessageRow.session_mapping_id == session_mapping_id)
+                    .where(
+                        ProjectChatMessageRow.session_mapping_id == session_mapping_id
+                    )
                     .order_by(desc(ProjectChatMessageRow.seq))
                     .limit(capped)
                 )
@@ -1177,7 +1242,9 @@ class ProjectSessionRepository:
 
             # Update denormalized session metadata & deterministic rolling summary for long threads
             srow.message_count = cur_seq
-            srow.last_message_preview = assistant_content.replace("\n", " ").strip()[:500]
+            srow.last_message_preview = assistant_content.replace("\n", " ").strip()[
+                :500
+            ]
             if not srow.title or srow.title == "New conversation":
                 srow.title = _derive_session_title(user_content)
             if snapshot_id:
@@ -1240,7 +1307,9 @@ class ProjectSessionRepository:
                 if role not in ("user", "assistant") or not content:
                     skipped += 1
                     continue
-                ext_id = str(m.get("external_id") or m.get("id") or f"{idx}").strip()[:100]
+                ext_id = str(m.get("external_id") or m.get("id") or f"{idx}").strip()[
+                    :100
+                ]
                 idemp = f"mig:{ext_id}"
                 exists = sess.scalar(
                     select(ProjectChatMessageRow.id).where(
@@ -1255,7 +1324,9 @@ class ProjectSessionRepository:
                 msg_dt = _utcnow()
                 if isinstance(raw_ts, str) and raw_ts.strip():
                     try:
-                        parsed = datetime.fromisoformat(raw_ts.strip().replace("Z", "+00:00"))
+                        parsed = datetime.fromisoformat(
+                            raw_ts.strip().replace("Z", "+00:00")
+                        )
                         msg_dt = _as_utc(parsed) or _utcnow()
                     except ValueError:
                         msg_dt = _utcnow()
@@ -1285,7 +1356,9 @@ class ProjectSessionRepository:
                 srow.last_message_preview = last_content
                 srow.updated_at = last_dt
                 srow.last_used_at = last_dt
-                if (not srow.title or srow.title == "New conversation") and first_user_title:
+                if (
+                    not srow.title or srow.title == "New conversation"
+                ) and first_user_title:
                     srow.title = first_user_title
                 sess.flush()
         return imported, skipped
@@ -1353,6 +1426,36 @@ class ProjectSessionRepository:
             sess.delete(row)
             return out
 
+    def prune_expired_sessions(
+        self,
+        *,
+        project_id: str | None = None,
+        retention_days: int = 0,
+    ) -> int:
+        """Delete sessions older than ``retention_days`` (0 = no-op) and cascade their messages."""
+        days = int(retention_days or 0)
+        if days <= 0:
+            return 0
+        cutoff = _utcnow() - timedelta(days=days)
+        with self._db.session() as sess:
+            conds = [ProjectSessionMappingRow.updated_at < cutoff]
+            if project_id:
+                conds.append(ProjectSessionMappingRow.project_id == project_id)
+            sids = list(
+                sess.scalars(select(ProjectSessionMappingRow.id).where(*conds)).all()
+            )
+            if not sids:
+                return 0
+            sess.execute(
+                delete(ProjectChatMessageRow).where(
+                    ProjectChatMessageRow.session_mapping_id.in_(sids)
+                )
+            )
+            sess.execute(
+                delete(ProjectSessionMappingRow).where(ProjectSessionMappingRow.id.in_(sids))
+            )
+            return len(sids)
+
 
 class ProjectLogRepository:
     def __init__(self, db: ControlDatabase) -> None:
@@ -1410,7 +1513,9 @@ class ProjectLogRepository:
             if project_id:
                 stmt = stmt.where(ProjectRequestLogRow.project_id == project_id)
             rows = list(
-                sess.scalars(stmt.order_by(desc(ProjectRequestLogRow.created_at)).limit(capped))
+                sess.scalars(
+                    stmt.order_by(desc(ProjectRequestLogRow.created_at)).limit(capped)
+                )
             )
             return [
                 {
@@ -1452,7 +1557,9 @@ class ProjectLogRepository:
         cutoff = _utcnow() - timedelta(days=max(1, int(days)))
         with self._db.session() as sess:
             res: CursorResult[Any] = sess.execute(  # type: ignore[assignment]
-                delete(ProjectRequestLogRow).where(ProjectRequestLogRow.created_at < cutoff)
+                delete(ProjectRequestLogRow).where(
+                    ProjectRequestLogRow.created_at < cutoff
+                )
             )
             return int(res.rowcount or 0)
 
@@ -1473,7 +1580,10 @@ class ProjectAuditRepository:
         safe_details = {
             k: v
             for k, v in (details or {}).items()
-            if not any(tok in k.lower() for tok in ("secret", "password", "api_key", "raw_key", "token"))
+            if not any(
+                tok in k.lower()
+                for tok in ("secret", "password", "api_key", "raw_key", "token")
+            )
         }
         with self._db.session() as sess:
             sess.add(
@@ -1487,14 +1597,18 @@ class ProjectAuditRepository:
                 )
             )
 
-    def list(self, *, project_id: str | None = None, limit: int = 50) -> list[dict[str, Any]]:
+    def list(
+        self, *, project_id: str | None = None, limit: int = 50
+    ) -> list[dict[str, Any]]:
         capped = max(1, min(int(limit), 200))
         with self._db.session() as sess:
             stmt = select(ProjectAuditLogRow)
             if project_id:
                 stmt = stmt.where(ProjectAuditLogRow.project_id == project_id)
             rows = list(
-                sess.scalars(stmt.order_by(desc(ProjectAuditLogRow.created_at)).limit(capped))
+                sess.scalars(
+                    stmt.order_by(desc(ProjectAuditLogRow.created_at)).limit(capped)
+                )
             )
             return [
                 {

@@ -139,6 +139,16 @@ class Settings(BaseSettings):
         le=3650,
         description="Retention window (days) for project_request_logs rows.",
     )
+    chat_retention_days: int = Field(
+        default=0,
+        ge=0,
+        le=3650,
+        description="Default retention window (days) for persisted external chat sessions (0 = retain forever).",
+    )
+    persist_chat_sample_rows: bool = Field(
+        default=True,
+        description="Store bounded sample rows in persisted chat turn metadata (set false for stricter data minimization).",
+    )
     # Opt-in native Ollama /api/chat performance path (applies ONLY when provider == 'ollama')
     ollama_optimize_enabled: bool = Field(
         default=True,

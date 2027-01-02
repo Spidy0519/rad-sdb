@@ -5,12 +5,13 @@ from __future__ import annotations
 import re
 import threading
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import Engine, delete, func, select, text
+from sqlalchemy import Engine, delete, func, or_, select, text
 from sqlalchemy.engine import URL
+from sqlalchemy.exc import IntegrityError
 
 from rad_sdb.core.db_providers import (
     get_provider_spec,
@@ -47,6 +48,18 @@ _TOKEN_RE = re.compile(r"[a-z0-9]+")
 _STOP = frozenset({"the", "and", "for", "of", "in", "to", "a", "an", "id", "by"})
 
 
+def _uses_sidecar_catalog(source: DataSource) -> bool:
+    """Return True for warehouses/document/custom dialects kept in a read-only local sidecar."""
+    spec = get_provider_spec(source.provider.value)
+    family = resolve_engine_family(source.provider.value, source.extra_options)
+    return (spec is not None and spec.metadata_storage == "sidecar_readonly_catalog") or family not in (
+        "sqlite",
+        "mysql",
+        "postgres",
+        "mssql",
+    )
+
+
 def build_in_db_url(source: DataSource, resolver: SecretResolver, *, pg_schema: str = "udb_meta") -> str | URL:
     """Build a write-capable URL targeting the source DB for ``_udb_*`` metadata tables ONLY.
 
@@ -56,13 +69,7 @@ def build_in_db_url(source: DataSource, resolver: SecretResolver, *, pg_schema: 
     """
     spec = get_provider_spec(source.provider.value)
     family = resolve_engine_family(source.provider.value, source.extra_options)
-    use_sidecar = (spec is not None and spec.metadata_storage == "sidecar_readonly_catalog") or family not in (
-        "sqlite",
-        "mysql",
-        "postgres",
-        "mssql",
-    )
-    if use_sidecar:
+    if _uses_sidecar_catalog(source):
         rad_dir = ensure_rad_home() / "catalogs"
         rad_dir.mkdir(parents=True, exist_ok=True)
         safe_id = re.sub(r"[^A-Za-z0-9_.-]", "_", source.id)
@@ -235,14 +242,8 @@ def check_storage_permissions(
 
 def format_metadata_location(source: DataSource, *, pg_schema: str = "udb_meta") -> str:
     """Human-readable label describing where metadata tables live."""
-    spec = get_provider_spec(source.provider.value)
     family = resolve_engine_family(source.provider.value, source.extra_options)
-    if (spec is not None and spec.metadata_storage == "sidecar_readonly_catalog") or family not in (
-        "sqlite",
-        "mysql",
-        "postgres",
-        "mssql",
-    ):
+    if _uses_sidecar_catalog(source):
         return f"~/.rad/catalogs/{source.id}.db (read-only sidecar)"
     if family == "sqlite":
         return f"{Path(source.database_name).name}:_udb_*"
@@ -474,6 +475,9 @@ class SourceCatalogStore:
                 id=sid,
                 workspace_id=workspace_id,
                 source_id=self.source_id,
+                project_id="",
+                user_id="_admin",
+                external_session_id=sid,
                 title=clean_title,
                 created_at=now,
                 updated_at=now,
@@ -600,6 +604,9 @@ class SourceCatalogStore:
                     id=session_id,
                     workspace_id=workspace_id,
                     source_id=self.source_id,
+                    project_id="",
+                    user_id="_admin",
+                    external_session_id=session_id,
                     title=auto_title,
                     created_at=now,
                     updated_at=now,
@@ -612,11 +619,24 @@ class SourceCatalogStore:
                 sess_row.updated_at = now
             title_out = sess_row.title
 
+            next_seq = (
+                int(
+                    sess.scalar(
+                        select(func.max(ChatTurnRow.seq)).where(ChatTurnRow.session_id == session_id)
+                    )
+                    or 0
+                )
+                + 1
+            )
             turn_row = ChatTurnRow(
                 id=new_id("turn"),
                 session_id=session_id,
                 workspace_id=workspace_id,
                 source_id=self.source_id,
+                project_id=sess_row.project_id,
+                user_id=sess_row.user_id,
+                external_session_id=sess_row.external_session_id or session_id,
+                seq=next_seq,
                 question=question,
                 normalized_question=normalized_question or question,
                 intent=intent,
@@ -720,6 +740,8 @@ class SourceCatalogStore:
         user_id: str,
         external_session_id: str,
         title: str | None = None,
+        api_key_id: str | None = None,
+        expires_at: datetime | None = None,
         created_at: datetime | None = None,
         updated_at: datetime | None = None,
     ) -> dict[str, Any]:
@@ -727,45 +749,62 @@ class SourceCatalogStore:
         ext_sid = (external_session_id or "").strip()[:128] or new_id("ses")
         clean_title = (title or "").strip()[:200]
         now = datetime.now(UTC)
-        with self.db.session() as sess:
-            row = sess.scalar(
-                select(ChatSessionRow).where(
-                    ChatSessionRow.workspace_id == workspace_id,
-                    ChatSessionRow.source_id == self.source_id,
-                    ChatSessionRow.project_id == project_id,
-                    ChatSessionRow.user_id == ext_user,
-                    ChatSessionRow.external_session_id == ext_sid,
+        try:
+            with self.db.session() as sess:
+                row = sess.scalar(
+                    select(ChatSessionRow).where(
+                        ChatSessionRow.workspace_id == workspace_id,
+                        ChatSessionRow.source_id == self.source_id,
+                        ChatSessionRow.project_id == project_id,
+                        ChatSessionRow.user_id == ext_user,
+                        ChatSessionRow.external_session_id == ext_sid,
+                    )
                 )
-            )
-            if row is None:
-                c_at = created_at or now
-                u_at = updated_at or c_at
-                row = ChatSessionRow(
-                    id=new_id("cses"),
-                    workspace_id=workspace_id,
-                    source_id=self.source_id,
-                    project_id=project_id,
-                    user_id=ext_user,
-                    external_session_id=ext_sid,
-                    title=clean_title or "New conversation",
-                    status="active",
-                    message_count=0,
-                    last_message_preview="",
-                    created_at=c_at,
-                    updated_at=u_at,
+                if row is None:
+                    c_at = created_at or now
+                    u_at = updated_at or c_at
+                    row = ChatSessionRow(
+                        id=new_id("cses"),
+                        workspace_id=workspace_id,
+                        source_id=self.source_id,
+                        project_id=project_id,
+                        user_id=ext_user,
+                        external_session_id=ext_sid,
+                        api_key_id=api_key_id,
+                        title=clean_title or "New conversation",
+                        status="active",
+                        message_count=0,
+                        last_message_preview="",
+                        expires_at=expires_at,
+                        created_at=c_at,
+                        updated_at=u_at,
+                    )
+                    sess.add(row)
+                    sess.flush()
+                else:
+                    if clean_title and (not row.title or row.title in ("New conversation", "New Chat")):
+                        row.title = clean_title
+                    if expires_at is not None:
+                        row.expires_at = expires_at
+                    sess.flush()
+                sum_row = sess.scalar(
+                    select(MemorySummaryRow)
+                    .where(MemorySummaryRow.session_id == row.id)
+                    .order_by(MemorySummaryRow.updated_at.desc())
+                    .limit(1)
                 )
-                sess.add(row)
-                sess.flush()
-            elif clean_title and (not row.title or row.title in ("New conversation", "New Chat")):
-                row.title = clean_title
-                sess.flush()
-            sum_row = sess.scalar(
-                select(MemorySummaryRow)
-                .where(MemorySummaryRow.session_id == row.id)
-                .order_by(MemorySummaryRow.updated_at.desc())
-                .limit(1)
+                return self._session_dict(row, rolling_summary=sum_row.summary if sum_row else "")
+        except IntegrityError:
+            # Concurrent creation raced against uq_udb_cs_scope -> re-read winning row cleanly
+            existing = self.find_scoped_session(
+                workspace_id,
+                project_id=project_id,
+                user_id=ext_user,
+                external_session_id=ext_sid,
             )
-            return self._session_dict(row, rolling_summary=sum_row.summary if sum_row else "")
+            if existing is not None:
+                return existing
+            raise
 
     def find_scoped_session(
         self,
@@ -968,13 +1007,70 @@ class SourceCatalogStore:
         provider_used: str = "builtin",
         model_used: str = "",
         duration_ms: float = 0.0,
+        last_intent: str = "",
+        last_normalized_question: str = "",
         prior_legacy_messages: list[dict[str, str]] | None = None,
         rolling_window: int = 6,
     ) -> tuple[dict[str, Any], dict[str, Any]]:
         """Persist one exchange into ``_udb_chat_turns``, ``_udb_memory_summaries``, and ``_udb_memory_context``."""
         clean_idemp = (idempotency_key or "").strip()[:120] or None
         now = datetime.now(UTC)
-        with self.db.session() as sess:
+        try:
+            with self.db.session() as sess:
+                return self._save_scoped_exchange_in_tx(
+                    sess,
+                    internal_session_id=internal_session_id,
+                    user_content=user_content,
+                    assistant_content=assistant_content,
+                    clean_idemp=clean_idemp,
+                    sql_text=sql_text,
+                    referenced_tables=referenced_tables,
+                    summary_text=summary_text,
+                    table_meta=table_meta,
+                    structured_output=structured_output,
+                    trace=trace,
+                    snapshot_id=snapshot_id,
+                    provider_used=provider_used,
+                    model_used=model_used,
+                    duration_ms=duration_ms,
+                    last_intent=last_intent,
+                    last_normalized_question=last_normalized_question,
+                    prior_legacy_messages=prior_legacy_messages,
+                    rolling_window=rolling_window,
+                    now=now,
+                )
+        except IntegrityError:
+            if clean_idemp:
+                existing_pair = self.find_scoped_by_idempotency_key(internal_session_id, clean_idemp)
+                if existing_pair is not None:
+                    return existing_pair
+            raise
+
+    def _save_scoped_exchange_in_tx(
+        self,
+        sess: Any,
+        *,
+        internal_session_id: str,
+        user_content: str,
+        assistant_content: str,
+        clean_idemp: str | None,
+        sql_text: str | None,
+        referenced_tables: list[str] | None,
+        summary_text: str | None,
+        table_meta: dict[str, Any] | None,
+        structured_output: dict[str, Any] | None,
+        trace: dict[str, Any] | None,
+        snapshot_id: str,
+        provider_used: str,
+        model_used: str,
+        duration_ms: float,
+        last_intent: str,
+        last_normalized_question: str,
+        prior_legacy_messages: list[dict[str, str]] | None,
+        rolling_window: int,
+        now: datetime,
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        if True:
             srow = sess.get(ChatSessionRow, internal_session_id)
             if srow is None:
                 raise NotFoundError("Session not found in connected source database.")
@@ -1110,6 +1206,9 @@ class SourceCatalogStore:
                 "last_tables": list(referenced_tables or [])[:10],
                 "last_snapshot_id": snapshot_id or "",
                 "last_seq": next_seq,
+                "last_intent": (last_intent or "")[:64],
+                "last_normalized_question": (last_normalized_question or user_content)[:300],
+                "last_sql_summary": (sql_text or "")[:300],
             }
             existing_ctx = sess.scalar(
                 select(MemoryContextRow).where(
@@ -1198,6 +1297,41 @@ class SourceCatalogStore:
             sess.execute(delete(ChatTurnRow).where(ChatTurnRow.session_id == internal_id))
             sess.delete(row)
             return internal_id
+
+    def prune_expired_sessions(
+        self,
+        workspace_id: str,
+        *,
+        project_id: str | None = None,
+        retention_days: int = 0,
+    ) -> int:
+        """Delete sessions past ``expires_at`` or older than ``retention_days`` (0 = age pruning off)."""
+        now = datetime.now(UTC)
+        conds = [
+            ChatSessionRow.workspace_id == workspace_id,
+            ChatSessionRow.source_id == self.source_id,
+        ]
+        if project_id is not None:
+            conds.append(ChatSessionRow.project_id == project_id)
+        expiry_conds: list[Any] = [
+            ChatSessionRow.expires_at.is_not(None) & (ChatSessionRow.expires_at <= now)
+        ]
+        if int(retention_days or 0) > 0:
+            cutoff = now - timedelta(days=int(retention_days))
+            expiry_conds.append(ChatSessionRow.updated_at < cutoff)
+        with self.db.session() as sess:
+            sids = list(
+                sess.scalars(
+                    select(ChatSessionRow.id).where(*conds, or_(*expiry_conds))
+                ).all()
+            )
+            if not sids:
+                return 0
+            sess.execute(delete(MemorySummaryRow).where(MemorySummaryRow.session_id.in_(sids)))
+            sess.execute(delete(MemoryContextRow).where(MemoryContextRow.session_id.in_(sids)))
+            sess.execute(delete(ChatTurnRow).where(ChatTurnRow.session_id.in_(sids)))
+            sess.execute(delete(ChatSessionRow).where(ChatSessionRow.id.in_(sids)))
+            return len(sids)
 
     def import_scoped_messages_idempotent(
         self,

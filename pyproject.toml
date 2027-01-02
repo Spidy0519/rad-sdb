@@ -71,6 +71,7 @@ artifacts = [
     "src/rad_sdb/apps/dashboard/templates/**",
     "src/rad_sdb/apps/dashboard/static/**",
     "src/rad_sdb/storage/alembic/**",
+    "src/rad_sdb/storage/control_alembic/**",
 ]
 
 [tool.pytest.ini_options]

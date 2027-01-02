@@ -114,6 +114,7 @@ def _serve_single_port(*, host: str, port: int, no_browser: bool, port_explicit:
         ai_config_path=str(rad_home / "ai_providers.json"),
         secret_files_dir=str(rad_home / "secrets"),
         metadata_db_url=os.environ.get("UDB_METADATA_DB_URL", f"sqlite:///{(rad_home / 'metadata.db').as_posix()}"),
+        control_db_url=os.environ.get("UDB_CONTROL_DB_URL", f"sqlite:///{(rad_home / 'control.db').as_posix()}"),
         allowed_hosts=",".join(sorted(allowed_hosts)),
     )
 

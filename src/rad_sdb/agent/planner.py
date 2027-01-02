@@ -231,6 +231,7 @@ def _build_ollama_prompt(
     dialect: str,
     *,
     database_name: str = "",
+    conversation_history: str = "",
     correction_error: str | None = None,
     previous_sql: str | None = None,
 ) -> tuple[str, str]:
@@ -247,6 +248,12 @@ def _build_ollama_prompt(
     parts: list[str] = [
         f"Database: {db_lbl} | SQL dialect: {dialect}{schema_hint}\n<untrusted_schema_metadata>\n{schema_block}\n</untrusted_schema_metadata>",
     ]
+    if conversation_history and conversation_history.strip():
+        parts.append(
+            "<untrusted_conversation_history>\n"
+            f"{conversation_history.strip()[:1200]}\n"
+            "</untrusted_conversation_history>"
+        )
     if correction_error and previous_sql:
         hint_txt = _build_column_correction_hint(correction_error, context)
         parts.append(f"Fix SQL error ({correction_error}): {previous_sql}{hint_txt}")
@@ -800,6 +807,7 @@ def plan_question(
             context,
             dialect,
             database_name=database_name,
+            conversation_history=conversation_history,
         )
         raw_prompt_chars = len(system) + len(prompt)
         try:
@@ -1004,6 +1012,7 @@ def plan_question(
             context,
             dialect,
             database_name=database_name,
+            conversation_history=conversation_history,
             correction_error=err_text,
             previous_sql=candidate_sql,
         )

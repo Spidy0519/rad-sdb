@@ -533,6 +533,7 @@ class HotSwapAIManager:
         self._ollama_settings = ollama_settings or OllamaSettings()
         self._ollama_profiler = OllamaHardwareProfiler(ttl_seconds=60.0)
         self._ollama_clients: dict[tuple[str, str], OllamaNativeLLM] = {}
+        self._openai_clients: dict[tuple[str, str, str, str, float], OpenAICompatibleLLM] = {}
         self._lock = threading.Lock()
         self._config = initial_config or AIProviderConfig()
         self._connections: dict[str, SavedAIConnection] = {}
@@ -555,12 +556,16 @@ class HotSwapAIManager:
         return self._config.provider == "ollama" and self._ollama_settings.optimize_enabled
 
     def close(self) -> None:
-        """Close any cached persistent Ollama HTTP clients."""
+        """Close any cached persistent HTTP clients (Ollama & OpenAI-compatible)."""
         with self._lock:
-            clients = list(self._ollama_clients.values())
+            ol_clients = list(self._ollama_clients.values())
             self._ollama_clients.clear()
-        for cl in clients:
+            oa_clients = list(self._openai_clients.values())
+            self._openai_clients.clear()
+        for cl in ol_clients:
             cl.close()
+        for ocl in oa_clients:
+            ocl.close()
 
     def _load_saved_state(self) -> None:
         if self._config_path is None or not self._config_path.is_file():
@@ -921,12 +926,28 @@ class HotSwapAIManager:
                 api_key=api_key,
                 temperature=cfg.temperature,
             )
-        return OpenAICompatibleLLM(
-            base_url=cfg.base_url,
-            model=cfg.model,
-            api_key=api_key,
-            temperature=cfg.temperature,
+        import hashlib
+
+        key_digest = hashlib.sha256((api_key or "").encode("utf-8")).hexdigest()[:16]
+        oa_key = (
+            cfg.provider,
+            cfg.base_url.rstrip("/"),
+            cfg.model,
+            key_digest,
+            float(cfg.temperature),
         )
+        with self._lock:
+            existing_oa = self._openai_clients.get(oa_key)
+            if existing_oa is not None:
+                return existing_oa
+            oa_client = OpenAICompatibleLLM(
+                base_url=cfg.base_url,
+                model=cfg.model,
+                api_key=api_key,
+                temperature=cfg.temperature,
+            )
+            self._openai_clients[oa_key] = oa_client
+            return oa_client
 
     def complete_ollama_sql(
         self,
@@ -1377,6 +1398,28 @@ class OpenAICompatibleLLM:
         self._temperature = temperature
         self._timeout = timeout
         self.last_usage: dict[str, int] | None = None
+        self._client_lock = threading.Lock()
+        self._client: httpx.Client | None = None
+
+    def _get_client(self) -> httpx.Client:
+        with self._client_lock:
+            if self._client is None or self._client.is_closed:
+                self._client = httpx.Client(
+                    timeout=httpx.Timeout(
+                        connect=5.0,
+                        read=self._timeout,
+                        write=15.0,
+                        pool=10.0,
+                    ),
+                    limits=httpx.Limits(max_keepalive_connections=16, max_connections=32),
+                )
+            return self._client
+
+    def close(self) -> None:
+        with self._client_lock:
+            if self._client is not None and not self._client.is_closed:
+                self._client.close()
+            self._client = None
 
     def complete(self, prompt: str, *, system: str = "") -> str:
         url = f"{self._base_url}/chat/completions"
@@ -1392,20 +1435,20 @@ class OpenAICompatibleLLM:
             "temperature": self._temperature,
             "messages": messages,
         }
-        with httpx.Client(timeout=self._timeout) as client:
-            resp = client.post(url, headers=headers, json=body)
-            if resp.status_code >= 400:
-                detail = resp.text[:400]
-                try:
-                    err_obj = resp.json().get("error")
-                    if isinstance(err_obj, dict) and err_obj.get("message"):
-                        detail = str(err_obj["message"])
-                    elif isinstance(err_obj, str):
-                        detail = err_obj
-                except Exception:
-                    pass
-                raise RuntimeError(f"HTTP {resp.status_code} from {self._model}: {detail}")
-            data = resp.json()
+        client = self._get_client()
+        resp = client.post(url, headers=headers, json=body)
+        if resp.status_code >= 400:
+            detail = resp.text[:400]
+            try:
+                err_obj = resp.json().get("error")
+                if isinstance(err_obj, dict) and err_obj.get("message"):
+                    detail = str(err_obj["message"])
+                elif isinstance(err_obj, str):
+                    detail = err_obj
+            except Exception:
+                pass
+            raise RuntimeError(f"HTTP {resp.status_code} from {self._model}: {detail}")
+        data = resp.json()
         raw_usage = data.get("usage")
         if isinstance(raw_usage, dict):
             self.last_usage = {

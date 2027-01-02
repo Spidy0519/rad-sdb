@@ -59,6 +59,7 @@ class ProjectRow(ControlBase):
     expose_structure: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     expose_trace: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     allow_system_catalogs: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    chat_retention_days: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     # Lifecycle: draft | active | paused | archived | deletion_pending | deleted
     status: Mapped[str] = mapped_column(String(32), default="draft", nullable=False, index=True)
     policy_version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)

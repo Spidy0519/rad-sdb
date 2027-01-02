@@ -92,3 +92,28 @@ If `session_id` is omitted, RAD-SDB generates a new `ses_...` ID and returns it 
 - **Failed requests:** errors (422 policy rejection, 503 AI unavailable, timeout) do **not** save incomplete assistant responses.
 - **Idempotency:** sending the same `idempotency_key` (body or `Idempotency-Key` header) returns the already-persisted exchange (`idempotent_replay: true`) without re-running or duplicating rows.
 - **External Chat App (`D:\College\chat`):** stores only `chat_settings` locally in MariaDB, proxies all session/message operations through `/v1/sessions*`, sends only the latest message on `/chat`, probes `GET /v1/project/me` on **Test connection**, and enforces `Automatic` session isolation by default.
+
+---
+
+## 6. Runtime Python SDK (`RADClient`) & Retention Controls
+External Python applications can integrate using only a project API key (`rad_pk_...`) — zero database credentials or AI provider keys required:
+
+```python
+from rad_sdb import RADClient
+
+with RADClient(api_key="YOUR_RAD_API_KEY", base_url="http://127.0.0.1:8000") as rad:
+    first = rad.chat(message="Show total sales.", session_id="user_001")
+    print(first.answer)
+
+    follow_up = rad.chat(message="Now show only January.", session_id="user_001")
+    print(follow_up.answer)
+
+    history = rad.get_messages("user_001")
+```
+
+### Configuration & Retention
+- `UDB_CHAT_RETENTION_DAYS` (default `0` = retain forever; set globally or per-project via `chat_retention_days` on `POST/PATCH /api/v1/projects`).
+- `POST /api/v1/projects/{project_id}/sessions/prune` runs retention cleanup on demand (in `in_db` or `separate` mode).
+- `UDB_PERSIST_CHAT_SAMPLE_ROWS` (default `true`; set `false` to omit sample rows from stored `table_meta_json` while keeping columns and row counts).
+- `MetadataDatabase.ensure_metadata_tables()` and `MetadataDatabase.ensure_chat_tables()` can be initialized independently.
+- `POST /v1/chat/completions` accepts either OpenAI-compatible `messages` or a convenience `message` string and returns a `Server-Timing` header (`context`, `pipeline`, `persist`, `total`).

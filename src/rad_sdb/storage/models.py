@@ -341,15 +341,25 @@ class ChatSessionRow(Base):
     project_id: Mapped[str] = mapped_column(String(64), nullable=False, default="", index=True)
     user_id: Mapped[str] = mapped_column(String(128), nullable=False, default="_admin", index=True)
     external_session_id: Mapped[str] = mapped_column(String(128), nullable=False, default="", index=True)
+    api_key_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
     title: Mapped[str] = mapped_column(String(200), nullable=False, default="New Chat")
     status: Mapped[str] = mapped_column(String(32), nullable=False, default="active")
     message_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     last_message_preview: Mapped[str] = mapped_column(String(500), nullable=False, default="")
     last_message_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
 
     __table_args__ = (
+        UniqueConstraint(
+            "workspace_id",
+            "source_id",
+            "project_id",
+            "user_id",
+            "external_session_id",
+            name="uq_udb_cs_scope",
+        ),
         Index("ix_udb_cs_scope_upd", "workspace_id", "project_id", "user_id", "updated_at"),
     )
 
@@ -396,8 +406,10 @@ class ChatTurnRow(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
 
     __table_args__ = (
+        UniqueConstraint("session_id", "seq", name="uq_udb_ct_sess_seq"),
         Index("ix_udb_ct_sess_seq", "session_id", "seq"),
         Index("ix_udb_ct_sess_idemp", "session_id", "idempotency_key"),
+        Index("ix_udb_ct_retention", "workspace_id", "project_id", "user_id", "created_at"),
     )
 
 
