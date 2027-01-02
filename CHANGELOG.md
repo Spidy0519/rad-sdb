@@ -3,6 +3,22 @@
 All notable changes to `rad-sdb` are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.1.4] - 2027-01-02
+
+### Added
+- API-key-only runtime Python SDK (`RADClient` and `RADChatResponse`, exported from `rad_sdb` and `rad_sdb.sdk`) for external applications using `/v1/chat/completions` and `/v1/sessions*`.
+- Performance optimizations for `/v1/chat/completions`: persistent keep-alive `httpx.Client` pool in `OpenAICompatibleLLM`, bounded TTL `SnapshotObjectCache`, throttled `ProjectAPIKeyRepository.mark_used()` writes, leaner `limit=8` history hydration window, and `Server-Timing` header / `runtime_chat_timing` logs.
+- Configurable chat retention (`UDB_CHAT_RETENTION_DAYS`, per-project `chat_retention_days`, `POST /api/v1/projects/{project_id}/sessions/prune`, and startup pruning for request logs and expired sessions).
+- Data-minimization toggle `UDB_PERSIST_CHAT_SAMPLE_ROWS` and independent `MetadataDatabase.ensure_metadata_tables()` / `ensure_chat_tables()` initialization.
+- Convenience `message` field support on `POST /v1/chat/completions` (while keeping OpenAI-compatible `messages`).
+
+### Fixed
+- Wired fenced `<untrusted_conversation_history>` into Ollama prompts (and SQL correction retries) for centralized project follow-up sessions.
+- Passed `control_db_url` pointing to `~/.rad/control.db` in `rad` CLI so projects, keys, and chat history stay consistent across working directories.
+- Hardened `_udb_chat_sessions` and `_udb_chat_turns` with DB-level unique constraints (`uq_udb_cs_scope`, `uq_udb_ct_sess_seq`, partial `uq_udb_ct_sess_idemp_nn`) and `IntegrityError` race recovery.
+- Replaced raw one-time API key storage in Django's `signed_cookies` session with a server-side single-read TTL stash (`_stash_once_key` / `_pop_once_key`).
+- Included `src/rad_sdb/storage/control_alembic/**` in wheel artifacts in `pyproject.toml`.
+
 ## [0.1.3] - 2027-01-02
 
 ### Added

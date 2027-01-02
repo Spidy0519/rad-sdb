@@ -450,7 +450,7 @@ def create_app(
 
     app = FastAPI(
         title="RAD-SDB (Universal Database Intelligence Platform)",
-        version="0.1.3",
+        version="0.1.4",
         description="Deterministic schema discovery, immutable metadata catalog, Reference Model semantics, API, SDK, MCP, and dashboard.",
         lifespan=_lifespan,
     )
